@@ -1457,6 +1457,7 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 			})
 		}
 
+		var invalidMsgs []string
 		if l.TLS != nil {
 			for _, cert := range l.TLS.CertificateRefs {
 				if !helpers.IsSecret(cert) {
@@ -1467,6 +1468,7 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 						Message:            "Invalid CertificateRef",
 						LastTransitionTime: metav1.Now(),
 					})
+					invalidMsgs = append(invalidMsgs, "Invalid CertificateRef, must be a Secret.")
 					isValid = false
 					break
 				}
@@ -1479,6 +1481,7 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 						Message:            "CertificateRef is not permitted",
 						LastTransitionTime: metav1.Now(),
 					})
+					invalidMsgs = append(invalidMsgs, "Invalid CertificateRef, not permitted.")
 					isValid = false
 					break
 				}
@@ -1491,6 +1494,7 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 						Message:            "Invalid CertificateRef",
 						LastTransitionTime: metav1.Now(),
 					})
+					invalidMsgs = append(invalidMsgs, "Invalid CertificateRef, "+err.Error())
 					isValid = false
 					break
 				}
@@ -1498,13 +1502,15 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 		}
 
 		if !isValid && !isConflicted {
-			conds = merge(conds, metav1.Condition{
-				Type:               string(gatewayv1.ListenerConditionProgrammed),
-				Status:             metav1.ConditionFalse,
-				Reason:             string(gatewayv1.ListenerReasonInvalid),
-				Message:            "Invalid CertificateRef",
-				LastTransitionTime: metav1.Now(),
-			})
+			if len(invalidMsgs) == 0 {
+				invalidMsgs = append(invalidMsgs, "Invalid Route Kinds")
+			}
+			conds = merge(conds,
+				listenerAcceptedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonInvalid,
+					"Listener not valid. "+strings.Join(invalidMsgs, " ")),
+				listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending,
+					"Address not ready yet"),
+			)
 		}
 		gwSource := gatewayFQR(gw)
 		var attachedRoutes int32
@@ -1572,9 +1578,10 @@ func validateTLSSecret(ctx context.Context, c client.Client, namespace, name str
 		return err
 	}
 	if !isValidPemFormat(secret.Data[corev1.TLSCertKey]) {
-		return fmt.Errorf("tls cert key is missed")
-	} else if !isValidPemFormat(secret.Data[corev1.TLSPrivateKeyKey]) {
-		return fmt.Errorf("TLS PRIVATE KEY ")
+		return fmt.Errorf("PEM format error in TLS Certificate")
+	}
+	if !isValidPemFormat(secret.Data[corev1.TLSPrivateKeyKey]) {
+		return fmt.Errorf("PEM format error in TLS Private Key")
 	}
 	return nil
 }
