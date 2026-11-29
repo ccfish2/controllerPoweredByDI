@@ -232,8 +232,62 @@ func gwStsReadyCondition(gw *gatewayv1.Gateway, scheduled bool, msg string) meta
 
 	}
 }
+
+// setGatewayListenersProgrammed updates accepted listeners whose references
+// resolved successfully. Listener programming does not depend on whether the
+// Gateway has received an external address. Invalid, conflicted, or unresolved
+// listeners retain their existing Programmed condition.
+func setGatewayListenersProgrammed(gw *gatewayv1.Gateway, programmed bool, message string) {
+	reason := gatewayv1.ListenerReasonPending
+	if programmed {
+		reason = gatewayv1.ListenerConditionReason(gatewayv1.ListenerConditionProgrammed)
+	}
+
+	for i := range gw.Status.Listeners {
+		ls := &gw.Status.Listeners[i]
+		accepted := false
+		for _, condition := range ls.Conditions {
+			if condition.Type == string(gatewayv1.ListenerConditionAccepted) &&
+				condition.Status == metav1.ConditionTrue {
+				accepted = true
+				break
+			}
+		}
+		resolvedRefs := false
+		for _, condition := range ls.Conditions {
+			if condition.Type == string(gatewayv1.ListenerConditionResolvedRefs) &&
+				condition.Status == metav1.ConditionTrue {
+				resolvedRefs = true
+				break
+			}
+		}
+		if !accepted || !resolvedRefs {
+			continue
+		}
+
+		ls.Conditions = merge(ls.Conditions, listenerProgrammedCondition(
+			gw.GetGeneration(), programmed, reason, message,
+		))
+	}
+}
+
 func setGatewayProgrammed(gw *gatewayv1.Gateway, ready bool, msg string) *gatewayv1.Gateway {
 	gw.Status.Conditions = merge(gw.Status.Conditions, gwStsProgrmCondition(gw, ready, msg))
+	return gw
+}
+
+// setGatewayAddressNotAssigned reports a Gateway whose listeners are accepted
+// but that has no usable address yet (e.g. the LoadBalancer Service has no
+// ingress): Programmed=False/AddressNotAssigned, as the Gateway API defines it.
+func setGatewayAddressNotAssigned(gw *gatewayv1.Gateway) *gatewayv1.Gateway {
+	gw.Status.Conditions = merge(gw.Status.Conditions, metav1.Condition{
+		Type:               string(gatewayv1.GatewayConditionProgrammed),
+		Status:             metav1.ConditionFalse,
+		Reason:             string(gatewayv1.GatewayReasonAddressNotAssigned),
+		Message:            "Gateway waiting for address",
+		ObservedGeneration: gw.GetGeneration(),
+		LastTransitionTime: metav1.NewTime(time.Now()),
+	})
 	return gw
 }
 

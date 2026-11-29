@@ -42,9 +42,9 @@ status:
     status: "True"
     type: Accepted
   - lastTransitionTime: "2026-11-26T06:56:50Z"
-    message: Address is not ready
+    message: Gateway waiting for address
     observedGeneration: 1
-    reason: ListenersNotReady
+    reason: AddressNotAssigned
     status: "False"
     type: Programmed
   listeners:

@@ -484,6 +484,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
+	servicePortsChanged := false
 	var translatedPorts []string
 	if svc != nil {
 		for _, port := range svc.Spec.Ports {
@@ -499,7 +500,9 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	if svc != nil {
 		tracker.set("ensure Service")
-		if err := r.ensureService(ctx, svc); err != nil {
+		var err error
+		servicePortsChanged, err = r.ensureService(ctx, svc)
+		if err != nil {
 			scopedLog.WithError(err).Error("Unable to create Service")
 			setGatewayAccepted(gw, false, "Unable to create Service resource")
 			return r.handleReconcileErrorWithStatus(ctx, err, gw, copy)
@@ -534,14 +537,22 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.handleReconcileErrorWithStatus(ctx, err, gw, copy)
 	}
 
-	// step 4: update the status of the gateway
+	// step 4: update the status of the gateway.
+	// Listener programming is independent of external address assignment.
+	// Keep listeners Pending only when the listener-facing Service ports have
+	// just changed: the data plane may still be converging on the new ports.
 	tracker.set("set Gateway address")
 	if gatewayHasAcceptedListener(copy) {
 		if err := r.setAddressStatus(ctx, copy); err != nil {
 			scopedLog.WithError(err).Error("Address is not ready")
-			setGatewayProgrammed(copy, false, "Address is not ready")
+			setGatewayAddressNotAssigned(copy)
+			if !servicePortsChanged {
+				setGatewayListenersProgrammed(copy, true, "Listener Programmed")
+			}
 			return r.handleReconcileErrorWithStatus(ctx, err, gw, copy)
 		}
+
+		setGatewayListenersProgrammed(copy, true, "Listener Programmed")
 	}
 
 	tracker.set("update Gateway status")
@@ -1303,9 +1314,21 @@ func (r *gatewayReconciler) ensureEndpoints(ctx context.Context, desired *corev1
 	return err
 }
 
-func (r *gatewayReconciler) ensureService(ctx context.Context, desired *corev1.Service) error {
+func (r *gatewayReconciler) ensureService(ctx context.Context, desired *corev1.Service) (bool, error) {
+	// Compare the existing Service before applying the desired spec. A newly
+	// created Service is not a port transition; an update to its listener-facing
+	// ports is, and should leave listeners Pending until the next reconcile.
+	existing := &corev1.Service{}
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), existing)
+	servicePortsChanged := false
+	if err == nil {
+		servicePortsChanged = gatewayServicePortsChanged(existing, desired)
+	} else if !k8serrors.IsNotFound(err) {
+		return false, err
+	}
+
 	svc := desired.DeepCopy()
-	_, err := controllerutil.CreateOrPatch(ctx, r.Client, svc, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, svc, func() error {
 		lbClass := desired.Spec.LoadBalancerClass
 		svc.Spec = desired.Spec
 		svc.OwnerReferences = desired.OwnerReferences
@@ -1313,7 +1336,24 @@ func (r *gatewayReconciler) ensureService(ctx context.Context, desired *corev1.S
 		svc.Spec.LoadBalancerClass = lbClass
 		return nil
 	})
-	return err
+	return servicePortsChanged, err
+}
+
+// gatewayServicePortsChanged reports changes that affect which listener ports
+// the Service exposes. NodePort allocations are intentionally ignored because
+// they are assigned by Kubernetes and are not listener configuration.
+func gatewayServicePortsChanged(existing, desired *corev1.Service) bool {
+	if existing.Spec.Type != desired.Spec.Type || len(existing.Spec.Ports) != len(desired.Spec.Ports) {
+		return true
+	}
+	for i := range existing.Spec.Ports {
+		a, b := existing.Spec.Ports[i], desired.Spec.Ports[i]
+		if a.Name != b.Name || a.Port != b.Port || a.Protocol != b.Protocol ||
+			a.TargetPort != b.TargetPort || !cmp.Equal(a.AppProtocol, b.AppProtocol) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *gatewayReconciler) getGatewayClassConfig(
@@ -1484,7 +1524,7 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 				)
 			}
 		default:
-			conds = append(conds, gatewayListenerProgrammedCondition(gw, true, "Listener Programmed"))
+			conds = append(conds, listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Address not ready yet"))
 			conds = append(conds, gatewayListenerAcceptedCondition(gw, true, "Listener Accepted"))
 			conds = append(conds, metav1.Condition{
 				Type:               string(gatewayv1.ListenerConditionResolvedRefs),
@@ -1967,12 +2007,28 @@ func (r *gatewayReconciler) setAddressStatus(
 		return nil
 	}
 
-	if len(svc.Status.LoadBalancer.Ingress) == 0 {
-		return fmt.Errorf("load balancer status is not ready")
+	lbAddresses, err := loadBalancerAddresses(svc.Status.LoadBalancer.Ingress)
+	if err != nil {
+		return err
 	}
 
-	for _, ingress := range svc.Status.LoadBalancer.Ingress {
-		if ingress.IP != "" {
+	gw.Status.Addresses = lbAddresses
+	return nil
+}
+
+// loadBalancerAddresses turns the LoadBalancer ingress entries into Gateway
+// addresses. An address counts only if it is a valid IP or a hostname: an
+// entry that carries neither (or a malformed IP) is not an address. Without
+// a usable address, reconciliation leaves accepted listeners Pending and the
+// Gateway Programmed=False/AddressNotAssigned.
+func loadBalancerAddresses(ingresses []corev1.LoadBalancerIngress) ([]gatewayv1.GatewayStatusAddress, error) {
+	if len(ingresses) == 0 {
+		return nil, fmt.Errorf("load balancer status is not ready")
+	}
+
+	var addresses []gatewayv1.GatewayStatusAddress
+	for _, ingress := range ingresses {
+		if ingress.IP != "" && net.ParseIP(ingress.IP) != nil {
 			addresses = append(addresses, gatewayv1.GatewayStatusAddress{
 				Type:  GatewayAddressTypePtr(gatewayv1.IPAddressType),
 				Value: ingress.IP,
@@ -1987,8 +2043,10 @@ func (r *gatewayReconciler) setAddressStatus(
 		}
 	}
 
-	gw.Status.Addresses = addresses
-	return nil
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("load balancer status has no usable address")
+	}
+	return addresses, nil
 }
 
 func (r *gatewayReconciler) filterHTTPRoutesByGateway(ctx context.Context, gw *gatewayv1.Gateway, attachedListenerSets []gatewayv1.ListenerSet, routes []gatewayv1.HTTPRoute) []gatewayv1.HTTPRoute {

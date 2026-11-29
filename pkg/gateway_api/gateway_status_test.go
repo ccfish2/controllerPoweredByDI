@@ -186,3 +186,62 @@ func Test_gatewayListenerProgrammedConditino(t *testing.T) {
 		})
 	}
 }
+
+func Test_setGatewayAddressNotAssigned(t *testing.T) {
+	gw := &gatewayv1.Gateway{ObjectMeta: meatav1.ObjectMeta{Generation: 7}}
+	setGatewayAddressNotAssigned(gw)
+
+	want := meatav1.Condition{
+		Type:               "Programmed",
+		Status:             "False",
+		ObservedGeneration: 7,
+		Reason:             "AddressNotAssigned",
+		Message:            "Gateway waiting for address",
+	}
+	if assert.Len(t, gw.Status.Conditions, 1) {
+		assert.True(t, cmp.Equal(want, gw.Status.Conditions[0], cmpopts.IgnoreFields(meatav1.Condition{}, "LastTransitionTime")))
+	}
+}
+
+func Test_setGatewayListenersProgrammedRequiresAcceptedAndResolvedRefs(t *testing.T) {
+	gw := &gatewayv1.Gateway{ObjectMeta: meatav1.ObjectMeta{Generation: 3}}
+	gw.Status.Listeners = []gatewayv1.ListenerStatus{
+		{
+			Name: "valid",
+			Conditions: []meatav1.Condition{
+				{Type: string(gatewayv1.ListenerConditionAccepted), Status: meatav1.ConditionTrue},
+				{Type: string(gatewayv1.ListenerConditionResolvedRefs), Status: meatav1.ConditionTrue},
+				{Type: string(gatewayv1.ListenerConditionProgrammed), Status: meatav1.ConditionFalse, Reason: string(gatewayv1.ListenerReasonPending)},
+			},
+		},
+		{
+			Name: "unresolved",
+			Conditions: []meatav1.Condition{
+				{Type: string(gatewayv1.ListenerConditionAccepted), Status: meatav1.ConditionTrue},
+				{Type: string(gatewayv1.ListenerConditionResolvedRefs), Status: meatav1.ConditionFalse},
+				{Type: string(gatewayv1.ListenerConditionProgrammed), Status: meatav1.ConditionFalse, Reason: string(gatewayv1.ListenerReasonPending)},
+			},
+		},
+	}
+
+	setGatewayListenersProgrammed(gw, true, "Listener Programmed")
+
+	for _, listener := range gw.Status.Listeners {
+		var programmed *meatav1.Condition
+		for i := range listener.Conditions {
+			if listener.Conditions[i].Type == string(gatewayv1.ListenerConditionProgrammed) {
+				programmed = &listener.Conditions[i]
+				break
+			}
+		}
+		if assert.NotNil(t, programmed, listener.Name) {
+			if listener.Name == "valid" {
+				assert.Equal(t, meatav1.ConditionTrue, programmed.Status)
+				assert.Equal(t, "Listener Programmed", programmed.Message)
+			} else {
+				assert.Equal(t, meatav1.ConditionFalse, programmed.Status)
+				assert.Equal(t, string(gatewayv1.ListenerReasonPending), programmed.Reason)
+			}
+		}
+	}
+}

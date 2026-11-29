@@ -1,0 +1,10 @@
+# gateway-modify-listeners
+#   gateway-add-listener: the HTTPS listener has a missing certificate, so no
+#                         listener is accepted and address assignment is skipped.
+#   gateway-remove-listener: starts with HTTPS + HTTP, then round 2 removes
+#                            HTTPS through a real Gateway spec update. HTTP
+#                            remains accepted, but envtest does not assign an
+#                            LB address, so reconciliation returns an error.
+reconcile: [gateway]
+rounds: 2
+expectError: true

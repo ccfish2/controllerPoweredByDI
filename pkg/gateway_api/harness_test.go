@@ -512,6 +512,12 @@ func runReconcilers(ctx context.Context, tc testCase, input []*unstructured.Unst
 
 	var errs []error
 	for round := 1; round <= tc.Config.Rounds; round++ {
+		// Apply declarative object updates before this round's reconciliation.
+		// A case can model a real Kubernetes spec change by placing manifests in
+		// updates/round-N/. This is important for listener add/remove tests:
+		// reconciling the same input object repeatedly does not simulate an update.
+		applyRoundUpdates(ctx, tc, round)
+
 		for _, name := range order {
 			r, ok := reconcilers[name]
 			Expect(ok).To(BeTrue(), "unknown reconciler %q", name)
@@ -533,6 +539,38 @@ func runReconcilers(ctx context.Context, tc testCase, input []*unstructured.Unst
 	}
 	if tc.Config.ExpectError {
 		Expect(errs).NotTo(BeEmpty(), "case.yaml says expectError, but no reconcile returned an error")
+	}
+}
+
+// applyRoundUpdates applies spec changes declared in updates/round-N/*.yaml.
+// The update documents identify existing objects by apiVersion/kind/metadata;
+// only spec (and explicitly supplied labels/annotations) is patched so that
+// server-managed metadata and status are preserved.
+func applyRoundUpdates(ctx context.Context, tc testCase, round int) {
+	dir := filepath.Join(tc.Dir, "updates", fmt.Sprintf("round-%d", round))
+	updates := readYAMLDir(dir)
+	for _, desired := range updates {
+		current := &unstructured.Unstructured{}
+		current.SetGroupVersionKind(desired.GroupVersionKind())
+		key := types.NamespacedName{
+			Namespace: desired.GetNamespace(),
+			Name:      desired.GetName(),
+		}
+		Expect(caseClient.Get(ctx, key, current)).To(Succeed(),
+			"getting %s %s for round %d update", desired.GetKind(), key, round)
+
+		patch := client.MergeFrom(current.DeepCopy())
+		if spec, ok := desired.Object["spec"]; ok {
+			current.Object["spec"] = spec
+		}
+		if labels := desired.GetLabels(); labels != nil {
+			current.SetLabels(labels)
+		}
+		if annotations := desired.GetAnnotations(); annotations != nil {
+			current.SetAnnotations(annotations)
+		}
+		Expect(caseClient.Patch(ctx, current, patch)).To(Succeed(),
+			"applying %s %s round %d update", desired.GetKind(), key, round)
 	}
 }
 
