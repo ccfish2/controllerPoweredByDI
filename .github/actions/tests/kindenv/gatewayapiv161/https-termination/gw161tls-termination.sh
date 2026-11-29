@@ -28,6 +28,12 @@ ls -l mkcert
  
 # --- Push cert material into cilium-secrets so Cilium's SDS watcher (envoy-secrets-namespace) picks it up ---
 echo "create tls secret that guard gateway httproutes"
+# Gateway API certificate reference
+kubectl -n dolphin create secret tls ca \
+  --cert="$CERT_FILE" \
+  --key="$KEY_FILE" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
 kubectl create namespace cilium-secrets --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n cilium-secrets create secret tls ca \
   --cert=$CERT_FILE \
