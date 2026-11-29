@@ -1443,6 +1443,7 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 		}
 
 		var conds []metav1.Condition
+		var invalidMsgs []string
 		switch {
 		case isConflicted:
 			isValid = false
@@ -1469,8 +1470,19 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 				),
 			)
 		case invalidRouteKinds:
-			conds = append(conds, gatewayListenerInvalidRouteKinds(gw, "Invalid Route Kinds"))
-			isValid = false
+			// ResolvedRefs is always False when any allowed kind is unsupported.
+			// The listener itself is only invalid when none of the kinds are
+			// supported; otherwise it is accepted for the supported kinds.
+			conds = append(conds, gatewayListenerInvalidRouteKinds(gw, "Unsupported Route Kinds in allowedRoutes.kinds"))
+			if len(supportedKinds) == 0 {
+				isValid = false
+				invalidMsgs = append(invalidMsgs, "None of the Allowed Route Kinds are supported.")
+			} else {
+				conds = append(conds,
+					gatewayListenerAcceptedCondition(gw, true, "Listener Accepted"),
+					listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Address not ready yet"),
+				)
+			}
 		default:
 			conds = append(conds, gatewayListenerProgrammedCondition(gw, true, "Listener Programmed"))
 			conds = append(conds, gatewayListenerAcceptedCondition(gw, true, "Listener Accepted"))
@@ -1483,7 +1495,6 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 			})
 		}
 
-		var invalidMsgs []string
 		if l.TLS != nil {
 			for _, cert := range l.TLS.CertificateRefs {
 				if !helpers.IsSecret(cert) {

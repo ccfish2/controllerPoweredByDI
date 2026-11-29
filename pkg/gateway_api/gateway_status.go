@@ -263,7 +263,7 @@ func gwStsProgrmCondition(gw *gatewayv1.Gateway, ready bool, msg string) metav1.
 func gatewayListenerInvalidRouteKinds(gw *gatewayv1.Gateway, msg string) metav1.Condition {
 	return metav1.Condition{
 		Type:               string(gatewayv1.ListenerConditionResolvedRefs),
-		Status:             metav1.ConditionTrue,
+		Status:             metav1.ConditionFalse,
 		Reason:             string(gatewayv1.ListenerReasonInvalidRouteKinds),
 		Message:            msg,
 		ObservedGeneration: gw.GetGeneration(),

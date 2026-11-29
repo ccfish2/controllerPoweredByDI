@@ -1,0 +1,58 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-supported-and-invalid-route-kind
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: dolphin
+  listeners:
+  - allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: InvalidRoute
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute
+      namespaces:
+        from: All
+    name: http
+    port: 80
+    protocol: HTTP
+status:
+  conditions:
+  - lastTransitionTime: "2026-11-29T08:04:28Z"
+    message: Gateway successfully scheduled
+    observedGeneration: 1
+    reason: Accepted
+    status: "True"
+    type: Accepted
+  - lastTransitionTime: "2026-11-29T08:04:28Z"
+    message: Address is not ready
+    observedGeneration: 1
+    reason: ListenersNotReady
+    status: "False"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-11-29T08:04:28Z"
+      message: Listener Accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-11-29T08:04:28Z"
+      message: Address not ready yet
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    - lastTransitionTime: "2026-11-29T08:04:28Z"
+      message: Unsupported Route Kinds in allowedRoutes.kinds
+      observedGeneration: 1
+      reason: InvalidRouteKinds
+      status: "False"
+      type: ResolvedRefs
+    name: http
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
