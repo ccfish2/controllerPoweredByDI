@@ -1,0 +1,6 @@
+# Gateway with an unsupported spec.infrastructure.parametersRef is rejected
+# (Accepted=False/InvalidParameters). User config error: status only, no
+# reconcile error and no requeue.
+reconcile: [gateway]
+rounds: 2
+expectError: false

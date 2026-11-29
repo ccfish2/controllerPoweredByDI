@@ -44,6 +44,35 @@ func setGatewayListenersNotValid(gw *gatewayv1.Gateway) {
 	)
 }
 
+// Message reported when a Gateway carries spec.infrastructure.parametersRef,
+// which this controller does not support.
+const gatewayInfrastructureParametersRefUnsupportedMsg = "Invalid Gateway parameters: spec.infrastructure.parametersRef is not supported"
+
+// setGatewayInvalidParameters rejects a Gateway whose parameters cannot be
+// honoured: Accepted=False/InvalidParameters, and Programmed=Unknown/Pending
+// because nothing is programmed until the Gateway is accepted.
+func setGatewayInvalidParameters(gw *gatewayv1.Gateway, msg string) {
+	now := metav1.NewTime(time.Now())
+	gw.Status.Conditions = merge(gw.Status.Conditions,
+		metav1.Condition{
+			Type:               string(gatewayv1.GatewayConditionAccepted),
+			Status:             metav1.ConditionFalse,
+			Reason:             string(gatewayv1.GatewayReasonInvalidParameters),
+			Message:            msg,
+			ObservedGeneration: gw.GetGeneration(),
+			LastTransitionTime: now,
+		},
+		metav1.Condition{
+			Type:               string(gatewayv1.GatewayConditionProgrammed),
+			Status:             metav1.ConditionUnknown,
+			Reason:             string(gatewayv1.GatewayReasonPending),
+			Message:            "Waiting for Accepted condition to be True",
+			ObservedGeneration: gw.GetGeneration(),
+			LastTransitionTime: now,
+		},
+	)
+}
+
 func setGatewayAccepted(gw *gatewayv1.Gateway, accepted bool, msg string) *gatewayv1.Gateway {
 	gw.Status.Conditions = merge(gw.Status.Conditions, gatewayStatusAcceptedCondition(gw, accepted, msg))
 	return gw

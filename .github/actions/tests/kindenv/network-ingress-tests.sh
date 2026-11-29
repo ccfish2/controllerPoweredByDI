@@ -13,7 +13,18 @@ kubectl -n dolphin apply -f https://raw.githubusercontent.com/istio/istio/releas
 
 # backends must be running before the route can work
 kubectl -n dolphin wait --for=condition=Available \
-  deployment/details-v1 deployment/productpage-v1 --timeout=300s
+  deployment/details-v1 deployment/productpage-v1 --timeout=300s \
+|| {
+  echo "=== pods ==="
+  kubectl -n dolphin get pods -o wide
+  echo "=== describe ==="
+  kubectl -n dolphin describe pods
+  echo "=== events ==="
+  kubectl -n dolphin get events --sort-by=.lastTimestamp
+  echo "=== details logs ==="
+  kubectl -n dolphin logs deploy/details-v1 --all-containers --tail=100 || true
+  exit 1
+}
 
 # apply basic-ingress
 kubectl apply -f - <<EOF 

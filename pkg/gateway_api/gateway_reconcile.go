@@ -227,6 +227,23 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		scopedLog.Debug("GatewayClass does not have matching controller name, doing nothing")
 		return controllerruntime.Success()
 	}
+	// Reject Gateways we cannot honour before listing routes or creating any
+	// resources. This is a user configuration error, so record it in status
+	// and do not return an error (a retry cannot fix it).
+	if msg := validateGatewayParameters(gw); msg != "" {
+		scopedLog.WithField("reason", msg).Info("Gateway rejected: invalid parameters")
+		tracker.set("delete EnvoyConfigs for rejected Gateway")
+		if err := r.deleteEnvoyConfigs(ctx, gw); err != nil {
+			scopedLog.WithError(err).Error("Unable to delete EnvoyConfigs")
+			return r.handleReconcileErrorWithStatus(ctx, err, gw, copy)
+		}
+		setGatewayInvalidParameters(copy, msg)
+		if err := r.updateStatus(ctx, gw, copy); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to update Gateway status: %w", err)
+		}
+		return controllerruntime.Success()
+	}
+
 	tracker.set("list HTTPRoutes")
 	httpRouteList := &gatewayv1.HTTPRouteList{}
 	err = r.Client.List(ctx, httpRouteList)
@@ -367,7 +384,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	namespaceLabels := helpers.NewNamespaceLabelIndex(namespaces)
 	dgccfg := r.getGatewayClassConfig(ctx, gwc)
 	if dgccfg == nil {
-		scopedLog.Error(
+		scopedLog.Debug(
 			"GatewayClassConfig is nil; Service will default to LoadBalancer",
 		)
 	} else {
@@ -1304,7 +1321,7 @@ func (r *gatewayReconciler) getGatewayClassConfig(
 	gwc *gatewayv1.GatewayClass,
 ) *dolphinv2alpha1.DolphinGatewayClassConfig {
 	if gwc.Spec.ParametersRef == nil {
-		logrus.Error("GatewayClass has no ParametersRef")
+		logrus.Debug("GatewayClass has no ParametersRef")
 		return nil
 	}
 
@@ -1359,6 +1376,15 @@ func (r *gatewayReconciler) getGatewayClassConfig(
 	}).Info("GatewayClassConfig successfully loaded")
 
 	return res
+}
+
+// validateGatewayParameters returns a non-empty message when the Gateway uses
+// parameters this controller does not support. Add further checks here.
+func validateGatewayParameters(gw *gatewayv1.Gateway) string {
+	if gw.Spec.Infrastructure != nil && gw.Spec.Infrastructure.ParametersRef != nil {
+		return gatewayInfrastructureParametersRefUnsupportedMsg
+	}
+	return ""
 }
 
 func hasAllowedRoutesNamespaceSelector(gw *gatewayv1.Gateway) bool {
