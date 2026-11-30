@@ -1906,8 +1906,20 @@ func (r *gatewayReconciler) filterGRPCRoutesByGateway(ctx context.Context, gw *g
 	var filtered []gatewayv1.GRPCRoute
 
 	for _, route := range routes {
-		if isAttachable(ctx, gw, &route, route.Status.Parents) && isGRPCAllowed(gw, &route, namespaceLabels) && len(computeHosts(gw, route.Spec.Hostnames)) > 0 {
+		// Do not use route.Status.Parents here. The Gateway reconciler builds
+		// the model before it writes the route's Accepted status, so consulting
+		// status makes attachment depend on a previous reconcile and can drop
+		// otherwise valid GRPCRoutes. Resolve attachment from the declared
+		// ParentRefs and the listener's namespace/kind policy instead.
+		for i := range gw.Spec.Listeners {
+			listener := &gw.Spec.Listeners[i]
+			if !parentRefMatched(gw, listener, route.Namespace, route.Spec.ParentRefs) ||
+				!listenerisAllowed(gw, listener, &route, namespaceLabels) ||
+				len(computeHostsForListener(listener, route.Spec.Hostnames)) == 0 {
+				continue
+			}
 			filtered = append(filtered, route)
+			break
 		}
 	}
 	return filtered

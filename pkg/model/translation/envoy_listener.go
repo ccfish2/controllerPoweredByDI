@@ -205,6 +205,64 @@ func NewHTTPListener(name string, dolphinSecretNamespace string, tls map[model.T
 	}, nil
 }
 
+// NewGatewayHTTPListenerWithDefaults builds one Gateway API listener. Its
+// HTTP connection manager references the route configuration belonging to
+// that listener, rather than the shared Ingress "secure" route config.
+func NewGatewayHTTPListenerWithDefaults(name, routeConfigName, dolphinSecretNamespace string,
+	tls map[model.TLSSecret][]string, isTLS bool, alpn []string, ipv4Enabled, ipv6Enabled bool, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
+	fns := append(mutatorFunc, WithSocketOption(defaultTCPKeepAlive,
+		defaultTCPKeepAliveIdleTimeInSeconds, defaultTCPKeepAliveProbeIntervalInSeconds,
+		defaultTCPKeepAliveMaxFailures))
+	var chains []*envoy_config_listener.FilterChain
+	if !isTLS {
+		hcm, err := NewHTTPConnectionManager(name, routeConfigName, WithXffNumTrustedHops(), WithInternalAddressConfig(ipv4Enabled, ipv6Enabled))
+		if err != nil {
+			return dolphinv1.XDSResource{}, err
+		}
+		chains = append(chains, &envoy_config_listener.FilterChain{
+			FilterChainMatch: &envoy_config_listener.FilterChainMatch{TransportProtocol: rawBufferTransportProtocol},
+			Filters: []*envoy_config_listener.Filter{{Name: httpConnectionManagerType,
+				ConfigType: &envoy_config_listener.Filter_TypedConfig{TypedConfig: hcm.Any}}},
+		})
+	} else {
+		secrets := maps.Keys(tls)
+		goslices.SortStableFunc(secrets, func(a, b model.TLSSecret) int {
+			return cmp.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)
+		})
+		for _, secret := range secrets {
+			hcm, err := NewHTTPConnectionManager(name, routeConfigName,
+				WithXffNumTrustedHops(), WithInternalAddressConfig(ipv4Enabled, ipv6Enabled))
+			if err != nil {
+				return dolphinv1.XDSResource{}, err
+			}
+			socket, err := newTransportSocket(dolphinSecretNamespace, []model.TLSSecret{secret}, alpn)
+			if err != nil {
+				return dolphinv1.XDSResource{}, err
+			}
+			chains = append(chains, &envoy_config_listener.FilterChain{
+				FilterChainMatch: toFilterChainMatch(tls[secret]),
+				Filters: []*envoy_config_listener.Filter{{Name: httpConnectionManagerType,
+					ConfigType: &envoy_config_listener.Filter_TypedConfig{TypedConfig: hcm.Any}}},
+				TransportSocket: socket,
+			})
+		}
+	}
+
+	listener := &envoy_config_listener.Listener{
+		Name: name, FilterChains: chains,
+		ListenerFilters: []*envoy_config_listener.ListenerFilter{{Name: tlsInspectorType,
+			ConfigType: &envoy_config_listener.ListenerFilter_TypedConfig{TypedConfig: toAny(&envoy_extensions_listener_tls_inspector_v3.TlsInspector{})}}},
+	}
+	for _, fn := range fns {
+		listener = fn(listener)
+	}
+	data, err := proto.Marshal(listener)
+	if err != nil {
+		return dolphinv1.XDSResource{}, err
+	}
+	return dolphinv1.XDSResource{Any: &anypb.Any{TypeUrl: envoy.ListenerTypeURL, Value: data}}, nil
+}
+
 // NewSNIListenerWithDefaults same as NewSNIListener but with default mutators applied.
 func NewSNIListenerWithDefaults(name string, backendsForHost map[string][]string, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
 	fns := append(mutatorFunc,

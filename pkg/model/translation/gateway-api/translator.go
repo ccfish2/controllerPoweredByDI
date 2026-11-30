@@ -92,6 +92,16 @@ func (t *translator) Translate(
 			nil
 	}
 
+	// Most Gateway models intentionally share one physical Envoy listener,
+	// even when they contain several logical listeners or TLS passthrough
+	// routes. Split the physical listeners only for the multi-HTTPS-listener
+	// case: each HTTPS port needs its own HCM/RDS binding (notably HTTP/2 gRPC
+	// on a non-standard port).
+	var translationOptions []translation.TranslatorOption
+	if hasMultipleHTTPSListenerPorts(m.HTTP) {
+		translationOptions = append(translationOptions, translation.WithPerHTTPListenerResources())
+	}
+
 	trans := translation.NewTranslator(
 		dolphinGatewayPrefix+source.Name,
 		source.Namespace,
@@ -102,6 +112,7 @@ func (t *translator) Translate(
 		t.idleTimeoutSeconds,
 		t.enableIpv4,
 		t.enableIpv6,
+		translationOptions...,
 	)
 	dec, _, _, err := trans.Translate(m, cfg)
 	if err != nil {
@@ -120,6 +131,30 @@ func (t *translator) Translate(
 		getService(source, ports, allLabels, allAnnotations, cfg),
 		getEndpoints(*source),
 		nil
+}
+
+// hasMultipleHTTPSListenerPorts reports whether the model has HTTPS HTTP
+// listeners on more than one distinct port. Logical listeners sharing a port
+// still belong to one physical Envoy socket listener.
+func hasMultipleHTTPSListenerPorts(listeners []model.HTTPListener) bool {
+	if len(listeners) < 2 {
+		return false
+	}
+	ports := make(map[uint32]struct{}, len(listeners))
+	for _, listener := range listeners {
+		// Keep the split path deliberately narrow: every model listener must
+		// be HTTPS and map to a unique port. Mixed-protocol or same-port
+		// logical listeners continue through the established shared-listener
+		// translator, which combines their filter chains correctly.
+		if len(listener.TLS) == 0 || listener.Port == 0 {
+			return false
+		}
+		if _, exists := ports[listener.Port]; exists {
+			return false
+		}
+		ports[listener.Port] = struct{}{}
+	}
+	return true
 }
 
 var _ translation.Translator = (*translator)(nil)

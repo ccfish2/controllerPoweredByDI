@@ -39,6 +39,10 @@ type defaultTranslator struct {
 
 	ipv4Enabled bool
 	ipv6Enabled bool
+	// perHTTPListenerResources is enabled by the Gateway API adapter. Unlike
+	// Ingress, a Gateway listener is an independently addressable dataplane
+	// endpoint and must retain its identity through xDS translation.
+	perHTTPListenerResources bool
 
 	// omitClusterConnectTimeout leaves connect_timeout unset on HTTP clusters
 	// (Envoy then applies its own 5s default). Off by default so that every
@@ -57,6 +61,14 @@ func WithoutClusterConnectTimeout() TranslatorOption {
 	return func(t *defaultTranslator) {
 		t.omitClusterConnectTimeout = true
 	}
+}
+
+// WithPerHTTPListenerResources preserves each model HTTP listener as an
+// independent Envoy listener, route configuration, and CEC service mapping.
+// It is intentionally opt-in so the existing Ingress translation contract is
+// unchanged.
+func WithPerHTTPListenerResources() TranslatorOption {
+	return func(t *defaultTranslator) { t.perHTTPListenerResources = true }
 }
 
 func NewTranslator(name, namespace, secretsNamespace string, enforceHTTPs bool, useProxyProtocol bool,
@@ -124,6 +136,41 @@ func (d *defaultTranslator) getBackendServices(m *model.Model) []*dolphinv1.Serv
 }
 
 func (i *defaultTranslator) getServices(m *model.Model) []*dolphinv1.ServiceListener {
+	if i.perHTTPListenerResources {
+		if m == nil {
+			return nil
+		}
+		ports := make(map[uint32]struct{})
+		for _, listener := range m.HTTP {
+			if listener.Port != 0 {
+				ports[listener.Port] = struct{}{}
+			}
+		}
+		for _, listener := range m.TLS {
+			if listener.Port != 0 {
+				ports[listener.Port] = struct{}{}
+			}
+		}
+		for _, listener := range m.TCP {
+			if listener.Port != 0 {
+				ports[listener.Port] = struct{}{}
+			}
+		}
+		orderedPorts := make([]uint32, 0, len(ports))
+		for port := range ports {
+			orderedPorts = append(orderedPorts, port)
+		}
+		sort.Slice(orderedPorts, func(a, b int) bool { return orderedPorts[a] < orderedPorts[b] })
+		services := make([]*dolphinv1.ServiceListener, 0, len(orderedPorts))
+		for _, port := range orderedPorts {
+			services = append(services, &dolphinv1.ServiceListener{
+				Name: i.name, Namespace: i.namespace,
+				Listener: gatewayListenerName(port), Ports: []uint16{uint16(port)},
+			})
+		}
+		return services
+	}
+
 	ports := map[uint16]struct{}{}
 	if m != nil {
 		for _, listener := range m.HTTP {
@@ -161,6 +208,9 @@ func (i *defaultTranslator) getServices(m *model.Model) []*dolphinv1.ServiceList
 }
 
 func (i *defaultTranslator) getListener(m *model.Model, alpn []string) []dolphinv1.XDSResource {
+	if i.perHTTPListenerResources {
+		return i.getGatewayHTTPListeners(m)
+	}
 	if len(m.HTTP) == 0 && len(m.TLS) == 0 {
 		return nil
 	}
@@ -273,6 +323,9 @@ func (i *defaultTranslator) getTLSRouteListener(m *model.Model) []dolphinv1.XDSR
 
 // a hard one
 func (i *defaultTranslator) getEnvoyHTTPRouteConfiguration(m *model.Model) []dolphinv1.XDSResource {
+	if i.perHTTPListenerResources {
+		return i.getGatewayHTTPRouteConfigurations(m)
+	}
 	var res []dolphinv1.XDSResource
 
 	portHostName := map[string][]string{}
@@ -365,6 +418,116 @@ func (i *defaultTranslator) getEnvoyHTTPRouteConfiguration(m *model.Model) []dol
 	return res
 }
 
+func gatewayListenerName(port uint32) string {
+	return fmt.Sprintf("listener-%d", port)
+}
+
+func (i *defaultTranslator) getGatewayHTTPListeners(m *model.Model) []dolphinv1.XDSResource {
+	var resources []dolphinv1.XDSResource
+	for _, listener := range m.HTTP {
+		name := gatewayListenerName(listener.Port)
+		tls := make(map[model.TLSSecret][]string, len(listener.TLS))
+		for _, secret := range listener.TLS {
+			hostnames := []string{}
+			if listener.Hostname != "" {
+				hostnames = append(hostnames, listener.Hostname)
+			} else {
+				for _, route := range listener.Routes {
+					hostnames = append(hostnames, route.Hostnames...)
+				}
+			}
+			tls[secret] = slices.Unique(append(tls[secret], hostnames...))
+		}
+		var alpn []string
+		for _, route := range listener.Routes {
+			if route.IsGRPC {
+				alpn = grpcALPN
+				break
+			}
+		}
+		mutators := []ListenerMutator{}
+		if i.useProxyProtocol {
+			mutators = append(mutators, WithProxyProtocol())
+		}
+		// Gateway API listeners use an empty internal-address config. Keep
+		// this consistent with the established Gateway listener builder; the
+		// per-port path must not inherit the Ingress trusted-CIDR defaults.
+		resource, err := NewGatewayHTTPListenerWithDefaults(name, name, i.secretsNamespace,
+			tls, len(listener.TLS) > 0, alpn, false, false, mutators...)
+		if err == nil {
+			resources = append(resources, resource)
+		}
+	}
+
+	// TLSRoute passthrough listeners are not HTTP listeners. Preserve their
+	// own ports and identities as well.
+	for _, listener := range m.TLS {
+		backends := tlsPassthroughBackendsToHostnames([]model.TLSListener{listener})
+		mutators := []ListenerMutator{}
+		if i.useProxyProtocol {
+			mutators = append(mutators, WithProxyProtocol())
+		}
+		if len(backends) > 0 {
+			resource, err := newListenerWithDefaults(gatewayListenerName(listener.Port), i.secretsNamespace,
+				false, nil, backends, i.ipv4Enabled, i.ipv6Enabled, nil, mutators...)
+			if err == nil {
+				resources = append(resources, resource)
+			}
+		}
+	}
+	return resources
+}
+
+func (i *defaultTranslator) getGatewayHTTPRouteConfigurations(m *model.Model) []dolphinv1.XDSResource {
+	var resources []dolphinv1.XDSResource
+	allHTTPS := len(m.HTTP) > 0
+	for _, listener := range m.HTTP {
+		if len(listener.TLS) == 0 {
+			allHTTPS = false
+		}
+		name := gatewayListenerName(listener.Port)
+		routesByHost := make(map[string][]model.HTTPRoute)
+		hosts := make([]string, 0)
+		for _, route := range listener.Routes {
+			routeHosts := route.Hostnames
+			if len(routeHosts) == 0 && listener.Hostname != "" {
+				routeHosts = []string{listener.Hostname}
+			}
+			for _, host := range routeHosts {
+				routesByHost[host] = append(routesByHost[host], route)
+				hosts = append(hosts, host)
+			}
+		}
+		var virtualHosts []*envoy_config_route_v3.VirtualHost
+		for _, host := range slices.Unique(hosts) {
+			virtualHost, err := NewVirtualHostWithDefaults(routesByHost[host], VirtualHostParameter{
+				HostNames: []string{host}, HostNameSuffixMatch: i.hostNameSuffixMatch,
+				ListenerPort: listener.Port,
+			})
+			if err == nil {
+				virtualHosts = append(virtualHosts, virtualHost)
+			}
+		}
+		goslices.SortStableFunc(virtualHosts, func(a, b *envoy_config_route_v3.VirtualHost) int {
+			return cmp.Compare(a.Name, b.Name)
+		})
+		routeConfig, err := NewRouteConfiguration(name, virtualHosts)
+		if err == nil {
+			resources = append(resources, routeConfig)
+		}
+	}
+	// Preserve the established empty HTTP route config for an HTTPS-only
+	// Gateway. It is referenced by the generated HTTP redirect/compatibility
+	// path and is harmless when there are no insecure virtual hosts.
+	if allHTTPS {
+		routeConfig, err := NewRouteConfiguration("listener-insecure", nil)
+		if err == nil {
+			resources = append([]dolphinv1.XDSResource{routeConfig}, resources...)
+		}
+	}
+	return resources
+}
+
 func getClusterName(ns, name, port string) string {
 	return fmt.Sprintf("%s:%s:%s", ns, name, port)
 }
@@ -386,6 +549,12 @@ func (i *defaultTranslator) getClusters(m *model.Model) []dolphinv1.XDSResource 
 				mutators := []ClusterMutator{}
 				if !i.omitClusterConnectTimeout {
 					mutators = append(mutators, WithConnectionTimeout(5))
+				}
+				// gRPC requires HTTP/2 to the upstream. Apply this before
+				// WithIdleTimeout: WithProtocol replaces the whole protocol
+				// options block, while WithIdleTimeout merges into it.
+				if isGRPCService(m, ns, name, port) {
+					mutators = append(mutators, WithProtocol(HTTPVersion2))
 				}
 				mutators = append(mutators,
 					WithIdleTimeout(i.idleTimeoutSeconds),
@@ -552,7 +721,11 @@ func (i *defaultTranslator) getTCPRouteListeners(m *model.Model) []dolphinv1.XDS
 		if cluster == "" {
 			continue
 		}
-		l, err := NewTCPListenerWithDefaults("tcp-listener", listener.Port, cluster)
+		listenerName := "tcp-listener"
+		if i.perHTTPListenerResources {
+			listenerName = gatewayListenerName(listener.Port)
+		}
+		l, err := NewTCPListenerWithDefaults(listenerName, listener.Port, cluster)
 		if err == nil {
 			res = append(res, l)
 		}
