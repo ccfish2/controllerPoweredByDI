@@ -710,6 +710,7 @@ var strictGroups = map[string]bool{"dolphin.io": true, "cilium.io": true}
 // live object. Compared: every top level field except apiVersion/kind/metadata
 // (spec, status, data, ...), plus metadata.labels / annotations / ownerReferences.
 func compareObject(want, got *unstructured.Unstructured) []string {
+
 	var diffs []string
 	strict := strictGroups[want.GroupVersionKind().Group]
 
@@ -724,6 +725,10 @@ func compareObject(want, got *unstructured.Unstructured) []string {
 	for _, k := range keys {
 		w := normalize(want.Object[k])
 		g := normalize(got.Object[k])
+		if want.GetKind() == "CiliumEnvoyConfig" {
+			normalizeCECServices(w)
+			normalizeCECServices(g)
+		}
 		diffs = append(diffs, subsetDiff(k, w, g)...)
 		if strict {
 			diffs = append(diffs, subsetDiff(k+" (unexpected extra)", g, w)...)
@@ -878,4 +883,29 @@ func runCase(ctx context.Context, tc testCase) {
 
 	By("verifying expected/")
 	verifyExpected(ctx, tc)
+}
+
+// help function handle ports independent order for better comparison
+func normalizeCECServices(v any) {
+	spec, ok := v.(map[string]any)
+	if !ok {
+		return
+	}
+
+	services, ok := spec["services"].([]any)
+	if !ok {
+		return
+	}
+
+	sort.SliceStable(services, func(i, j int) bool {
+		left, lok := services[i].(map[string]any)
+		right, rok := services[j].(map[string]any)
+		if !lok || !rok {
+			return false
+		}
+
+		leftListener, _ := left["listener"].(string)
+		rightListener, _ := right["listener"].(string)
+		return leftListener < rightListener
+	})
 }

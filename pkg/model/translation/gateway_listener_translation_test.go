@@ -1,12 +1,14 @@
 package translation
 
 import (
+	"strings"
 	"testing"
 
 	envoy_config_cluster "github.com/cilium/proxy/go/envoy/config/cluster/v3"
 	envoy_config_listener "github.com/cilium/proxy/go/envoy/config/listener/v3"
 	envoy_config_route "github.com/cilium/proxy/go/envoy/config/route/v3"
 	envoy_http_connection_manager "github.com/cilium/proxy/go/envoy/extensions/filters/network/http_connection_manager/v3"
+	envoy_tcp_proxy "github.com/cilium/proxy/go/envoy/extensions/filters/network/tcp_proxy/v3"
 	envoy_upstreams_http "github.com/cilium/proxy/go/envoy/extensions/upstreams/http/v3"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -113,4 +115,50 @@ func TestGatewayClustersUseHTTP2ForGRPCBackends(t *testing.T) {
 			t.Fatalf("unexpected cluster %q", cluster.Name)
 		}
 	}
+}
+
+func TestGatewayTranslationPreservesTLSPassthroughListenerIdentity(t *testing.T) {
+	translator := NewTranslator("gateway", "gateway-ns", "secrets", false, false,
+		true, 60, true, false, WithPerHTTPListenerResources()).(*defaultTranslator)
+
+	m := &model.Model{TLS: []model.TLSListener{
+		{Name: "tls-443", Port: 443, Routes: []model.TLSRoute{{
+			Hostnames: []string{"tls.example.test"},
+			Backends:  []model.Backend{{Name: "tls-backend", Namespace: "gateway-ns", Port: &model.BackendPort{Port: 8443}}},
+		}}},
+		{Name: "tls-9443", Port: 9443, Routes: []model.TLSRoute{{
+			Hostnames: []string{"tls.example.test"},
+			Backends:  []model.Backend{{Name: "tls-backend-2", Namespace: "gateway-ns", Port: &model.BackendPort{Port: 9443}}},
+		}}},
+	}}
+
+	listeners := translator.getListener(m, nil)
+	require.Len(t, listeners, 2)
+	listenerNames := make([]string, 0, len(listeners))
+	for _, resource := range listeners {
+		listener := &envoy_config_listener.Listener{}
+		require.NoError(t, proto.Unmarshal(resource.GetValue(), listener))
+		listenerNames = append(listenerNames, listener.Name)
+		require.Len(t, listener.FilterChains, 1)
+		proxy := &envoy_tcp_proxy.TcpProxy{}
+		require.NoError(t, listener.FilterChains[0].Filters[0].GetTypedConfig().UnmarshalTo(proxy))
+		require.Equal(t, strings.TrimPrefix(listener.Name, "listener-")+":tls.example.test", proxy.GetStatPrefix())
+	}
+	require.ElementsMatch(t, []string{"listener-443", "listener-9443"}, listenerNames)
+
+	services := translator.getServices(m)
+	require.Len(t, services, 2)
+	servicePorts := map[string][]uint16{}
+	for _, service := range services {
+		servicePorts[service.Listener] = service.Ports
+	}
+	require.Equal(t, []uint16{443}, servicePorts["listener-443"])
+	require.Equal(t, []uint16{9443}, servicePorts["listener-9443"])
+
+	routeResources := translator.getEnvoyHTTPRouteConfiguration(m)
+	require.Len(t, routeResources, 1)
+	routeConfig := &envoy_config_route.RouteConfiguration{}
+	require.NoError(t, proto.Unmarshal(routeResources[0].GetValue(), routeConfig))
+	require.Equal(t, "listener-insecure", routeConfig.Name)
+	require.Empty(t, routeConfig.VirtualHosts)
 }

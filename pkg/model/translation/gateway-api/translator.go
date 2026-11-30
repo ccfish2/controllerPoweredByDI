@@ -92,13 +92,13 @@ func (t *translator) Translate(
 			nil
 	}
 
-	// Most Gateway models intentionally share one physical Envoy listener,
-	// even when they contain several logical listeners or TLS passthrough
-	// routes. Split the physical listeners only for the multi-HTTPS-listener
-	// case: each HTTPS port needs its own HCM/RDS binding (notably HTTP/2 gRPC
-	// on a non-standard port).
+	// Gateway listeners on distinct ports are distinct dataplane endpoints.
+	// Preserve that identity for multi-port HTTPS (each listener needs its own
+	// HCM/RDS binding) and multi-port TLS passthrough (each listener needs its
+	// own SNI/TCP-proxy listener and CEC service mapping). Keep the legacy
+	// shared-listener path for the other cases.
 	var translationOptions []translation.TranslatorOption
-	if hasMultipleHTTPSListenerPorts(m.HTTP) {
+	if hasMultipleHTTPSListenerPorts(m.HTTP) || hasMultipleTLSPassthroughListenerPorts(m.TLS) {
 		translationOptions = append(translationOptions, translation.WithPerHTTPListenerResources())
 	}
 
@@ -131,6 +131,26 @@ func (t *translator) Translate(
 		getService(source, ports, allLabels, allAnnotations, cfg),
 		getEndpoints(*source),
 		nil
+}
+
+// hasMultipleTLSPassthroughListenerPorts reports whether TLS passthrough
+// listeners occupy more than one distinct non-zero port. Logical listeners
+// sharing a port can still share one physical Envoy socket listener.
+func hasMultipleTLSPassthroughListenerPorts(listeners []model.TLSListener) bool {
+	if len(listeners) < 2 {
+		return false
+	}
+	ports := make(map[uint32]struct{}, len(listeners))
+	for _, listener := range listeners {
+		if listener.Port == 0 {
+			return false
+		}
+		if _, exists := ports[listener.Port]; exists {
+			return false
+		}
+		ports[listener.Port] = struct{}{}
+	}
+	return true
 }
 
 // hasMultipleHTTPSListenerPorts reports whether the model has HTTPS HTTP

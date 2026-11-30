@@ -154,7 +154,7 @@ func Test_gatewayListenerProgrammedConditino(t *testing.T) {
 				Type:               "Programmed",
 				Status:             "True",
 				ObservedGeneration: 100,
-				Reason:             "Accepted",
+				Reason:             "Programmed",
 				Message:            "Programmed",
 			},
 		},

@@ -43,8 +43,8 @@ status:
       status: "True"
       type: Accepted
     - lastTransitionTime: "2026-04-16T22:17:55Z"
-      message: reconciled successfully
-      reason: Accepted
+      message: Gateway Programmed
+      reason: Programmed
       status: "True"
       type: Programmed
   listeners:

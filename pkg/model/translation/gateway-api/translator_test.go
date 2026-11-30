@@ -159,3 +159,47 @@ func toYaml(t *testing.T, obj any) string {
 
 	return strings.TrimSpace(string(yamlText))
 }
+
+func TestHasMultipleTLSPassthroughListenerPorts(t *testing.T) {
+	tests := []struct {
+		name      string
+		listeners []model.TLSListener
+		want      bool
+	}{
+		{
+			name: "two distinct ports require independent listeners",
+			listeners: []model.TLSListener{
+				{Name: "tls-443", Port: 443},
+				{Name: "tls-9443", Port: 9443},
+			},
+			want: true,
+		},
+		{
+			name: "same port can share a listener",
+			listeners: []model.TLSListener{
+				{Name: "tls-a", Port: 443},
+				{Name: "tls-b", Port: 443},
+			},
+			want: false,
+		},
+		{
+			name: "zero port is not eligible for split mode",
+			listeners: []model.TLSListener{
+				{Name: "tls-a", Port: 443},
+				{Name: "tls-b", Port: 0},
+			},
+			want: false,
+		},
+		{
+			name:      "single listener keeps legacy behavior",
+			listeners: []model.TLSListener{{Name: "tls-443", Port: 443}},
+			want:      false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, hasMultipleTLSPassthroughListenerPorts(tt.listeners))
+		})
+	}
+}

@@ -26,9 +26,9 @@ status:
     status: "True"
     type: Accepted
   - lastTransitionTime: "2026-11-27T14:27:35Z"
-    message: reconciled successfully
+    message: Gateway Programmed
     observedGeneration: 1
-    reason: Accepted
+    reason: Programmed
     status: "True"
     type: Programmed
   listeners:

@@ -41,8 +41,8 @@ status:
     reason: Accepted
     status: "True"
     type: Accepted
-  - message: reconciled successfully
-    reason: Accepted
+  - message: Gateway Programmed
+    reason: Programmed
     status: "True"
     type: Programmed
   listeners:

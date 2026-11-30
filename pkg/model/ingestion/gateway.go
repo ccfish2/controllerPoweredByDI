@@ -117,15 +117,27 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 			continue
 		}
 
+		if l.Protocol == gatewayv1.TLSProtocolType {
+			resTLS = append(resTLS, model.TLSListener{
+				Name:           string(l.Name),
+				Sources:        []model.FullyQualifiedResource{listenerSource},
+				Port:           uint32(l.Port),
+				Hostname:       toHostname(l.Hostname),
+				Routes:         toTLSRoutes(l, input.TLSRoutes, input.Services, input.ReferenceGrants),
+				Infrastructure: infra,
+			})
+			continue
+		}
+
 		if l.Protocol != gatewayv1.HTTPProtocolType &&
-			l.Protocol != gatewayv1.HTTPSProtocolType &&
-			l.Protocol != gatewayv1.TLSProtocolType {
+			l.Protocol != gatewayv1.HTTPSProtocolType {
 			continue
 		}
 
 		httpRoutes := toHTTPRoutes(l, input.HTTPRoutes, input.Services, input.ReferenceGrants, listenerSource)
 		httpRoutes = append(httpRoutes,
 			toGRPCRoutes(l, input.GRPCRoutes, input.Services, input.ReferenceGrants)...)
+
 		resHTTP = append(resHTTP, model.HTTPListener{
 			Name:           string(l.Name),
 			Sources:        []model.FullyQualifiedResource{listenerSource},
@@ -133,15 +145,6 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 			Hostname:       toHostname(l.Hostname),
 			TLS:            toTLS(l.TLS, input.ReferenceGrants, input.Gateway.GetNamespace()),
 			Routes:         httpRoutes,
-			Infrastructure: infra,
-		})
-
-		resTLS = append(resTLS, model.TLSListener{
-			Name:           string(l.Name),
-			Sources:        []model.FullyQualifiedResource{listenerSource},
-			Port:           uint32(l.Port),
-			Hostname:       toHostname(l.Hostname),
-			Routes:         toTLSRoutes(l, input.TLSRoutes, input.Services, input.ReferenceGrants),
 			Infrastructure: infra,
 		})
 	}
@@ -169,15 +172,27 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 				continue
 			}
 
+			if l.Protocol == gatewayv1.TLSProtocolType {
+				resTLS = append(resTLS, model.TLSListener{
+					Name:           string(l.Name),
+					Sources:        []model.FullyQualifiedResource{source},
+					Port:           uint32(l.Port),
+					Hostname:       toHostname(l.Hostname),
+					Routes:         toTLSRoutes(l, input.TLSRoutes, input.Services, input.ReferenceGrants),
+					Infrastructure: infra,
+				})
+				continue
+			}
+
 			if l.Protocol != gatewayv1.HTTPProtocolType &&
-				l.Protocol != gatewayv1.HTTPSProtocolType &&
-				l.Protocol != gatewayv1.TLSProtocolType {
+				l.Protocol != gatewayv1.HTTPSProtocolType {
 				continue
 			}
 
 			httpRoutes := toHTTPRoutes(l, input.HTTPRoutes, input.Services, input.ReferenceGrants, source)
 			httpRoutes = append(httpRoutes,
 				toGRPCRoutes(l, input.GRPCRoutes, input.Services, input.ReferenceGrants)...)
+
 			resHTTP = append(resHTTP, model.HTTPListener{
 				Name:           string(l.Name),
 				Sources:        []model.FullyQualifiedResource{source},
@@ -188,14 +203,6 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 				Infrastructure: infra,
 			})
 
-			resTLS = append(resTLS, model.TLSListener{
-				Name:           string(l.Name),
-				Sources:        []model.FullyQualifiedResource{source},
-				Port:           uint32(l.Port),
-				Hostname:       toHostname(l.Hostname),
-				Routes:         toTLSRoutes(l, input.TLSRoutes, input.Services, input.ReferenceGrants),
-				Infrastructure: infra,
-			})
 		}
 	}
 

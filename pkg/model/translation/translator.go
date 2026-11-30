@@ -517,9 +517,10 @@ func (i *defaultTranslator) getGatewayHTTPRouteConfigurations(m *model.Model) []
 		}
 	}
 	// Preserve the established empty HTTP route config for an HTTPS-only
-	// Gateway. It is referenced by the generated HTTP redirect/compatibility
-	// path and is harmless when there are no insecure virtual hosts.
-	if allHTTPS {
+	// Gateway. TLS-passthrough-only Gateways also retain this compatibility
+	// resource in their CEC, even though their data-plane listeners are TCP
+	// proxies and do not reference an HTTP route configuration.
+	if allHTTPS || (len(m.HTTP) == 0 && len(m.TLS) > 0) {
 		routeConfig, err := NewRouteConfiguration("listener-insecure", nil)
 		if err == nil {
 			resources = append([]dolphinv1.XDSResource{routeConfig}, resources...)

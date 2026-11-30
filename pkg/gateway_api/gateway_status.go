@@ -297,7 +297,7 @@ func gwStsProgrmCondition(gw *gatewayv1.Gateway, ready bool, msg string) metav1.
 		return metav1.Condition{
 			Type:               string(gatewayv1.GatewayConditionProgrammed),
 			Status:             metav1.ConditionTrue,
-			Reason:             string(gatewayv1.GatewayClassReasonAccepted),
+			Reason:             string(gatewayv1.GatewayReasonProgrammed),
 			Message:            msg,
 			ObservedGeneration: gw.GetGeneration(),
 			LastTransitionTime: metav1.NewTime(time.Now()),

@@ -557,7 +557,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	tracker.set("update Gateway status")
 	if gatewayHasAcceptedListener(copy) {
-		setGatewayProgrammed(copy, true, "reconciled successfully")
+		setGatewayProgrammed(copy, true, "Gateway Programmed")
 	} else {
 		setGatewayListenersNotValid(copy)
 	}
