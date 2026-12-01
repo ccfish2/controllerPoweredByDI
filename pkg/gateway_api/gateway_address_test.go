@@ -1,13 +1,31 @@
 package gateway_api
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
+
+func Test_limitGatewayStatusAddresses(t *testing.T) {
+	addresses := make([]gatewayv1.GatewayStatusAddress, 17)
+	for i := range addresses {
+		addresses[i] = gatewayv1.GatewayStatusAddress{
+			Type:  GatewayAddressTypePtr(gatewayv1.IPAddressType),
+			Value: fmt.Sprintf("172.18.0.%d", i+3),
+		}
+	}
+
+	addresses = sortAndLimitGatewayStatusAddresses(addresses)
+
+	require.Len(t, addresses, maxGatewayStatusAddresses)
+	require.Equal(t, "172.18.0.3", addresses[0].Value)
+	require.Equal(t, "172.18.0.18", addresses[len(addresses)-1].Value)
+}
 
 func Test_loadBalancerAddresses(t *testing.T) {
 	tests := []struct {

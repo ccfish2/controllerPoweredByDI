@@ -1,6 +1,7 @@
 package gateway_api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -2105,9 +2106,7 @@ func (r *gatewayReconciler) setAddressStatus(
 			return fmt.Errorf("no usable node IP addresses found for NodePort Gateway")
 		}
 
-		sort.Slice(addresses, func(i, j int) bool {
-			return addresses[i].Value < addresses[j].Value
-		})
+		addresses = sortAndLimitGatewayStatusAddresses(addresses)
 
 		gw.Status.Addresses = addresses
 		return nil
@@ -2120,6 +2119,18 @@ func (r *gatewayReconciler) setAddressStatus(
 
 	gw.Status.Addresses = lbAddresses
 	return nil
+}
+
+const maxGatewayStatusAddresses = 16
+
+func sortAndLimitGatewayStatusAddresses(addresses []gatewayv1.GatewayStatusAddress) []gatewayv1.GatewayStatusAddress {
+	sort.Slice(addresses, func(i, j int) bool {
+		return bytes.Compare(net.ParseIP(addresses[i].Value).To4(), net.ParseIP(addresses[j].Value).To4()) < 0
+	})
+	if len(addresses) > maxGatewayStatusAddresses {
+		return addresses[:maxGatewayStatusAddresses]
+	}
+	return addresses
 }
 
 // loadBalancerAddresses turns the LoadBalancer ingress entries into Gateway
