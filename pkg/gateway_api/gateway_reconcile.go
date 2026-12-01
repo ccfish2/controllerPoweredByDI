@@ -413,6 +413,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			GRPCRoutes:         r.filterGRPCRoutesByGateway(ctx, gw, grpcRouteList.Items, namespaceLabels),
 			TCPRoutes:          tcpRoutes,
 			UDPRoutes:          udpRoutes,
+			ReferenceGrants:    grants.Items,
 			Services:           servicesList.Items,
 			Listeners:          programmableListenerContexts,
 		})

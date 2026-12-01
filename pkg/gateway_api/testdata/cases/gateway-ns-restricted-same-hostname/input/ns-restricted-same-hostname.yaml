@@ -1,0 +1,90 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: ns-restricted-same-hostname
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: dolphin
+  listeners:
+    - name: https-restricted
+      protocol: HTTPS
+      port: 443
+      hostname: "api.example.test"
+      tls:
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: ns-restricted-tls
+            namespace: gateway-conformance-infra
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https-open
+      protocol: HTTPS
+      port: 50051
+      hostname: "api.example.test"
+      tls:
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: ns-restricted-tls
+            namespace: gateway-conformance-infra
+      allowedRoutes:
+        namespaces:
+          from: All
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: cross-ns-route
+  namespace: gateway-conformance-app-backend
+spec:
+  parentRefs:
+    - name: ns-restricted-same-hostname
+      namespace: gateway-conformance-infra
+  hostnames:
+    - api.example.test
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /cross-ns
+      backendRefs:
+        - name: infra-backend-v1
+          namespace: gateway-conformance-infra
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: cross-ns-route-to-infra-backend
+  namespace: gateway-conformance-infra
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: gateway-conformance-app-backend
+  to:
+    - group: ""
+      kind: Service
+      name: infra-backend-v1
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ns-restricted-tls
+  namespace: gateway-conformance-infra
+type: kubernetes.io/tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dolphin-gateway-ns-restricted-same-hostname
+  namespace: gateway-conformance-infra
+spec:
+  type: LoadBalancer
+status:
+  loadBalancer:
+    ingress:
+      - ip: 172.18.255.200
+        ipMode: VIP

@@ -1,7 +1,6 @@
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  creationTimestamp: null
   name: multiple-listeners 
   namespace: gateway-conformance-infra
 spec:
@@ -37,4 +36,3 @@ status:
       namespace: gateway-conformance-infra
       group: gateway.networking.k8s.io
       kind: Gateway
-

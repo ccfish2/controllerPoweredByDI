@@ -360,7 +360,7 @@ func toGRPCRoutes(listener gatewayv1beta1.Listener, input []gatewayv1.GRPCRoute,
 			bes := make([]model.Backend, 0, len(rule.BackendRefs))
 
 			for _, be := range rule.BackendRefs {
-				if !helpers.IsBackendReferenceAllowed(r.GetNamespace(), be.BackendRef.BackendObjectReference, gatewayv1beta1.SchemeGroupVersion.WithKind("GrpcRoute"), grants) {
+				if !helpers.IsBackendReferenceAllowed(r.GetNamespace(), be.BackendRef.BackendObjectReference, gatewayv1beta1.SchemeGroupVersion.WithKind("GRPCRoute"), grants) {
 					continue
 				}
 				if be.Kind != nil && (*be.Kind) != "Service" || be.Group != nil && (*be.Group) != corev1.GroupName {
@@ -700,7 +700,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 			bes := make([]model.Backend, 0, len(rule.BackendRefs))
 
 			for _, be := range rule.BackendRefs {
-				if !helpers.IsBackendReferenceAllowed(r.GetNamespace(), be.BackendRef.BackendObjectReference, gatewayv1beta1.SchemeGroupVersion.WithKind("HttpRoute"), grants) {
+				if !helpers.IsBackendReferenceAllowed(r.GetNamespace(), be.BackendRef.BackendObjectReference, gatewayv1beta1.SchemeGroupVersion.WithKind("HTTPRoute"), grants) {
 					continue
 				}
 				if be.Kind != nil && (*be.Kind) != "Service" || be.Group != nil && (*be.Group) != corev1.GroupName {
