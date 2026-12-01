@@ -6,6 +6,7 @@ import (
 
 	"github.com/ccfish2/controllerPoweredByDI/pkg/model"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
@@ -46,17 +47,18 @@ type Input struct {
 	GatewayClass       gatewayv1.GatewayClass
 	GatewayClassConfig *v2alpha1.DolphinGatewayClassConfig
 
-	Gateway         gatewayv1.Gateway
-	Listeners       []ListenerWithContext
-	HTTPRoutes      []gatewayv1.HTTPRoute
-	TLSRoutes       []gatewayv1.TLSRoute
-	GRPCRoutes      []gatewayv1.GRPCRoute
-	TCPRoutes       []gatewayv1.TCPRoute
-	UDPRoutes       []gatewayv1.UDPRoute
-	ReferenceGrants []gatewayv1.ReferenceGrant
-	Namespaces      []corev1.Namespace
-	Services        []corev1.Service
-	ServiceImports  []mcsapiv1alpha1.ServiceImport
+	Gateway            gatewayv1.Gateway
+	Listeners          []ListenerWithContext
+	HTTPRoutes         []gatewayv1.HTTPRoute
+	TLSRoutes          []gatewayv1.TLSRoute
+	GRPCRoutes         []gatewayv1.GRPCRoute
+	TCPRoutes          []gatewayv1.TCPRoute
+	UDPRoutes          []gatewayv1.UDPRoute
+	ReferenceGrants    []gatewayv1.ReferenceGrant
+	Namespaces         []corev1.Namespace
+	Services           []corev1.Service
+	ServiceImports     []mcsapiv1alpha1.ServiceImport
+	BackendTLSPolicies helpers.BackendTLSPolicyServiceMap
 }
 
 // translate gateway resources into a model
@@ -145,7 +147,7 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 
 			listenerHTTPRoutes = append(listenerHTTPRoutes, route)
 		}
-		httpRoutes := toHTTPRoutes(l, listenerHTTPRoutes, input.Services, input.ReferenceGrants, listenerSource)
+		httpRoutes := toHTTPRoutes(l, listenerHTTPRoutes, input.Services, input.ReferenceGrants, input.BackendTLSPolicies, listenerSource)
 		httpRoutes = append(httpRoutes,
 			toGRPCRoutes(l, input.GRPCRoutes, input.Services, input.ReferenceGrants)...)
 
@@ -200,7 +202,7 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 				continue
 			}
 
-			httpRoutes := toHTTPRoutes(l, input.HTTPRoutes, input.Services, input.ReferenceGrants, source)
+			httpRoutes := toHTTPRoutes(l, input.HTTPRoutes, input.Services, input.ReferenceGrants, input.BackendTLSPolicies, source)
 			httpRoutes = append(httpRoutes,
 				toGRPCRoutes(l, input.GRPCRoutes, input.Services, input.ReferenceGrants)...)
 
@@ -665,7 +667,7 @@ func toTLSRoutes(listener gatewayv1beta1.Listener, input []gatewayv1.TLSRoute, s
 	return tlsRoutes
 }
 
-func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, services []corev1.Service, grants []gatewayv1.ReferenceGrant, listenerSource ...model.FullyQualifiedResource) []model.HTTPRoute {
+func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, services []corev1.Service, grants []gatewayv1.ReferenceGrant, backendTLSPolicies helpers.BackendTLSPolicyServiceMap, listenerSource ...model.FullyQualifiedResource) []model.HTTPRoute {
 	var httpRoutes []model.HTTPRoute
 
 	for _, r := range input {
@@ -710,7 +712,11 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					continue
 				}
 				if serviceExists(string(be.Name), helpers.NamespaceDerefOr(be.Namespace, r.Namespace), services) {
-					bes = append(bes, backendToModelBackend(be.BackendRef, r.Namespace))
+					backend, allowed := backendWithTLSPolicy(be.BackendRef, r.Namespace, services, backendTLSPolicies)
+					if !allowed {
+						continue
+					}
+					bes = append(bes, backend)
 					for _, f := range be.Filters {
 						switch f.Type {
 						case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
@@ -804,6 +810,64 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 		}
 	}
 	return httpRoutes
+}
+
+func backendWithTLSPolicy(
+	ref gatewayv1.BackendRef,
+	defaultNamespace string,
+	services []corev1.Service,
+	policies helpers.BackendTLSPolicyServiceMap,
+) (model.Backend, bool) {
+	backend := backendToModelBackend(ref, defaultNamespace)
+	sectionName := gatewayv1.SectionName("")
+	for _, service := range services {
+		if service.Namespace != backend.Namespace || service.Name != backend.Name || ref.Port == nil {
+			continue
+		}
+		for _, port := range service.Spec.Ports {
+			if port.Port == int32(*ref.Port) {
+				sectionName = gatewayv1.SectionName(port.Name)
+				if port.AppProtocol != nil {
+					backend.AppProtocol = *port.AppProtocol
+				}
+				break
+			}
+		}
+	}
+
+	collection, exists := policies[types.NamespacedName{Namespace: backend.Namespace, Name: backend.Name}]
+	if !exists {
+		return backend, true
+	}
+
+	selectPolicy := func(section gatewayv1.SectionName) *gatewayv1.BackendTLSPolicy {
+		if policy, ok := collection.Valid[section]; ok {
+			return policy
+		}
+		return nil
+	}
+	policy := selectPolicy(sectionName)
+	if _, invalid := collection.Invalid[sectionName]; invalid && policy == nil {
+		return backend, false
+	}
+	if policy == nil && sectionName != "" {
+		policy = selectPolicy("")
+		if _, invalid := collection.Invalid[""]; invalid && policy == nil {
+			return backend, false
+		}
+	}
+	if policy == nil {
+		return backend, true
+	}
+	validation := policy.Spec.Validation
+	if len(validation.CACertificateRefs) == 0 {
+		return backend, true
+	}
+	backend.TLS = &model.BackendTLS{
+		SNI:              string(validation.Hostname),
+		ValidationSecret: string(validation.CACertificateRefs[0].Name),
+	}
+	return backend, true
 }
 
 func toTLS(tls *gatewayv1.ListenerTLSConfig, grants []gatewayv1.ReferenceGrant, defaultNamespace string) []model.TLSSecret {

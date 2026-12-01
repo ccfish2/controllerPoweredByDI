@@ -3,10 +3,12 @@ package ingestion
 import (
 	"testing"
 
+	"github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/helpers"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/model"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -87,7 +89,7 @@ func TestToHTTPRoutesWithoutFilters(t *testing.T) {
 	}}
 	services := []corev1.Service{{ObjectMeta: v1.ObjectMeta{Name: "backend", Namespace: "dolphin"}}}
 
-	httpRoutes := toHTTPRoutes(listener, routes, services, nil)
+	httpRoutes := toHTTPRoutes(listener, routes, services, nil, nil)
 	require.Len(t, httpRoutes, 1)
 	require.Equal(t, []string{"www.example.com"}, httpRoutes[0].Hostnames)
 	require.Len(t, httpRoutes[0].Backends, 1)
@@ -141,10 +143,50 @@ func TestToHTTPRoutesAllowsCrossNamespaceBackendWithReferenceGrant(t *testing.T)
 		},
 	}}
 
-	httpRoutes := toHTTPRoutes(listener, routes, services, grants)
+	httpRoutes := toHTTPRoutes(listener, routes, services, grants, nil)
 
 	require.Len(t, httpRoutes, 1)
 	require.Len(t, httpRoutes[0].Backends, 1)
 	require.Nil(t, httpRoutes[0].DirectResponse)
 	require.Equal(t, "backend", httpRoutes[0].Backends[0].Namespace)
+}
+
+func TestBackendWithTLSPolicyUsesSectionPolicyAndRejectsInvalidPolicy(t *testing.T) {
+	port := gatewayv1.PortNumber(8443)
+	ref := gatewayv1.BackendRef{BackendObjectReference: gatewayv1.BackendObjectReference{
+		Name: "backend",
+		Port: &port,
+	}}
+	services := []corev1.Service{{
+		ObjectMeta: v1.ObjectMeta{Name: "backend", Namespace: "default"},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
+			Name: "secure", Port: 8443,
+		}}},
+	}}
+	key := types.NamespacedName{Namespace: "default", Name: "backend"}
+	policy := &gatewayv1.BackendTLSPolicy{
+		Spec: gatewayv1.BackendTLSPolicySpec{
+			Validation: gatewayv1.BackendTLSPolicyValidation{
+				CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca"}},
+				Hostname:          "backend.example.test",
+			},
+		},
+	}
+
+	backend, allowed := backendWithTLSPolicy(ref, "default", services, helpers.BackendTLSPolicyServiceMap{
+		key: {
+			Valid: map[gatewayv1.SectionName]*gatewayv1.BackendTLSPolicy{"secure": policy},
+		},
+	})
+	require.True(t, allowed)
+	require.NotNil(t, backend.TLS)
+	require.Equal(t, "backend.example.test", backend.TLS.SNI)
+	require.Equal(t, "ca", backend.TLS.ValidationSecret)
+
+	_, allowed = backendWithTLSPolicy(ref, "default", services, helpers.BackendTLSPolicyServiceMap{
+		key: {
+			Invalid: map[gatewayv1.SectionName]*gatewayv1.BackendTLSPolicy{"secure": policy},
+		},
+	})
+	require.False(t, allowed)
 }

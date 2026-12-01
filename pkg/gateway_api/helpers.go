@@ -189,6 +189,9 @@ func isKindAllowed(listener gatewayv1.Listener, route metav1.Object) bool {
 		if kind.Group == nil || (string(*kind.Group) == gatewayv1.GroupName && kind.Kind == kindHTTPRoute && routedKind == kindHTTPRoute) {
 			return true
 		}
+		if kind.Group == nil || (string(*kind.Group) == gatewayv1.GroupName && kind.Kind == kindGRPCRoute && routedKind == kindGRPCRoute) {
+			return true
+		}
 		if kind.Group == nil || (string(*kind.Group) == gatewayv1.GroupName && kind.Kind == kindTLSRoute && routedKind == kindTLSRoute) {
 			return true
 		}
@@ -227,6 +230,8 @@ func getGatewayKindForObject(obj metav1.Object) gatewayv1.Kind {
 	switch obj.(type) {
 	case *gatewayv1.HTTPRoute:
 		return kindHTTPRoute
+	case *gatewayv1.GRPCRoute:
+		return kindGRPCRoute
 	case *gatewayv1.TLSRoute:
 		return kindTLSRoute
 	case *gatewayv1.TCPRoute:

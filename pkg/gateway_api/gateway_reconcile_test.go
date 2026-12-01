@@ -224,3 +224,19 @@ func Test_isValidPemFromat(t *testing.T) {
 func Test_sectionNameMatched(t *testing.T) {
 
 }
+
+func Test_isKindAllowedGRPCRoute(t *testing.T) {
+	group := gatewayv1.Group(gatewayv1.GroupName)
+	listener := gatewayv1.Listener{
+		AllowedRoutes: &gatewayv1.AllowedRoutes{
+			Kinds: []gatewayv1.RouteGroupKind{{Group: &group, Kind: kindGRPCRoute}},
+		},
+	}
+
+	if !isKindAllowed(listener, &gatewayv1.GRPCRoute{}) {
+		t.Fatal("GRPCRoute should be allowed by a GRPCRoute-only listener")
+	}
+	if isKindAllowed(listener, &gatewayv1.HTTPRoute{}) {
+		t.Fatal("HTTPRoute should not be allowed by a GRPCRoute-only listener")
+	}
+}

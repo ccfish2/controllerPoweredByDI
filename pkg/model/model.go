@@ -245,9 +245,10 @@ type Backend struct {
 	Name      string `json:"name,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 
-	Port   *BackendPort `json:"port,omitempty"`
-	Weight *int32       `json:"weight,omitempty"`
-	TLS    *BackendTLS  `json:"tls,omitempty"`
+	Port        *BackendPort `json:"port,omitempty"`
+	Weight      *int32       `json:"weight,omitempty"`
+	TLS         *BackendTLS  `json:"tls,omitempty"`
+	AppProtocol string       `json:"appProtocol,omitempty"`
 }
 
 // BackendTLS contains the upstream TLS settings derived from a BackendTLSPolicy.

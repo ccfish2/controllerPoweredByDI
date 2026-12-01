@@ -164,9 +164,17 @@ func CheckGatewayRouteKindAllowed(input Input, parentRef gatewayv1.ParentReferen
 		return false, nil
 	}
 
+	matchedListener := false
 	for _, listener := range gw.Spec.Listeners {
-		if listener.AllowedRoutes == nil || len(listener.AllowedRoutes.Kinds) == 0 {
+		if parentRef.SectionName != nil && listener.Name != *parentRef.SectionName {
 			continue
+		}
+		if parentRef.Port != nil && listener.Port != *parentRef.Port {
+			continue
+		}
+		matchedListener = true
+		if listener.AllowedRoutes == nil || len(listener.AllowedRoutes.Kinds) == 0 {
+			return true, nil
 		}
 
 		allowed := false
@@ -179,19 +187,24 @@ func CheckGatewayRouteKindAllowed(input Input, parentRef gatewayv1.ParentReferen
 			}
 		}
 
-		if !allowed {
-			input.SetParentCondition(parentRef, metav1.Condition{
-				Type:    string(gatewayv1.RouteConditionAccepted),
-				Status:  metav1.ConditionFalse,
-				Reason:  string(gatewayv1.RouteReasonNotAllowedByListeners),
-				Message: routeGVK.Kind + " is not allowed to attach to this Gateway due to route kind restrictions",
-			})
-
-			return false, nil
+		if allowed {
+			return true, nil
 		}
 	}
 
-	return true, nil
+	if !matchedListener {
+		return true, nil
+	}
+
+	routeGVK := input.GetGVK()
+	input.SetParentCondition(parentRef, metav1.Condition{
+		Type:    string(gatewayv1.RouteConditionAccepted),
+		Status:  metav1.ConditionFalse,
+		Reason:  string(gatewayv1.RouteReasonNotAllowedByListeners),
+		Message: routeGVK.Kind + " is not allowed to attach to this Gateway due to route kind restrictions",
+	})
+
+	return false, nil
 }
 
 func CheckGatewayMatchingPorts(input Input, parentRef gatewayv1.ParentReference) (bool, error) {

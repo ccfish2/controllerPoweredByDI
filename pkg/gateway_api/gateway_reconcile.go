@@ -412,6 +412,21 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	HTTPRoutes := r.filterHTTPRoutesByGateway(ctx, copy, attachedListenerSets, httpRouteList.Items, namespaceLabels)
 	tcpRoutes := r.filterTCPRoutesByGateway(ctx, gw, attachedListenerSets, tcpRouteList.Items)
 	udpRoutes := r.filterUDPRoutesByGateway(ctx, gw, attachedListenerSets, udpRouteList.Items)
+	btlspMap := helpers.BackendTLSPolicyServiceMap{}
+	btlspList := &gatewayv1.BackendTLSPolicyList{}
+	tracker.set("list BackendTLSPolicies")
+	if err := r.Client.List(ctx, btlspList); err != nil {
+		scopedLog.WithError(err).Error("Unable to list BackendTLSPolicies")
+		return r.handleReconcileErrorWithStatus(ctx, err, copy, gw)
+	}
+	if len(btlspList.Items) > 0 {
+		tracker.set("update BackendTLSPolicy statuses")
+		btlspMap = helpers.BuildBackendTLSPolicyLookup(btlspList)
+		if err := r.setBackendTLSPolicyStatuses(&slog.Logger{}, ctx, HTTPRoutes, btlspMap, req.NamespacedName); err != nil {
+			scopedLog.WithError(err).Error("Unable to update BackendTLSPolicy Status")
+			return controllerruntime.Fail(err)
+		}
+	}
 	tracker.set("build ingestion model")
 	// GatewayAPI ingestion requires at least one listener source. When every
 	// listener is conflicted, keep the Gateway status reconciliation running
@@ -427,26 +442,12 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			GRPCRoutes:         r.filterGRPCRoutesByGateway(ctx, gw, grpcRouteList.Items, namespaceLabels),
 			TCPRoutes:          tcpRoutes,
 			UDPRoutes:          udpRoutes,
+			BackendTLSPolicies: btlspMap,
 			ReferenceGrants:    grants.Items,
 			Services:           servicesList.Items,
 			Listeners:          programmableListenerContexts,
 		})
 		gatewayModel = &model.Model{HTTP: httpListeners, TLS: tlsListeners, TCP: tcpListeners, UDP: udpListeners}
-	}
-
-	btlspList := &gatewayv1.BackendTLSPolicyList{}
-	tracker.set("list BackendTLSPolicies")
-	if err := r.Client.List(ctx, btlspList); err != nil {
-		scopedLog.WithError(err).Error("Unable to list BackendTLSPolicies")
-		return r.handleReconcileErrorWithStatus(ctx, err, copy, gw)
-	}
-	if len(btlspList.Items) > 0 {
-		tracker.set("update BackendTLSPolicy statuses")
-		btlspMap := helpers.BuildBackendTLSPolicyLookup(btlspList)
-		if err := r.setBackendTLSPolicyStatuses(&slog.Logger{}, ctx, HTTPRoutes, btlspMap, req.NamespacedName); err != nil {
-			scopedLog.WithError(err).Error("Unable to update BackendTLSPolicy Status")
-			return controllerruntime.Fail(err)
-		}
 	}
 
 	tracker.set("update Gateway listener statuses")

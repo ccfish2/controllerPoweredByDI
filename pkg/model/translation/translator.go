@@ -528,6 +528,35 @@ func (i *defaultTranslator) getGatewayHTTPRouteConfigurations(m *model.Model) []
 	return resources
 }
 
+func findBackendTLS(m *model.Model, namespace, name, port string) *model.BackendTLS {
+	for _, listener := range m.HTTP {
+		for _, route := range listener.Routes {
+			for _, backend := range route.Backends {
+				if backend.Namespace == namespace && backend.Name == name &&
+					backend.Port != nil && backend.Port.GetPort() == port && backend.TLS != nil {
+					return backend.TLS
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func isH2CService(m *model.Model, namespace, name, port string) bool {
+	for _, listener := range m.HTTP {
+		for _, route := range listener.Routes {
+			for _, backend := range route.Backends {
+				if backend.Namespace == namespace && backend.Name == name &&
+					backend.Port != nil && backend.Port.GetPort() == port &&
+					backend.AppProtocol == "kubernetes.io/h2c" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func getClusterName(ns, name, port string) string {
 	return fmt.Sprintf("%s:%s:%s", ns, name, port)
 }
@@ -553,7 +582,7 @@ func (i *defaultTranslator) getClusters(m *model.Model) []dolphinv1.XDSResource 
 				// gRPC requires HTTP/2 to the upstream. Apply this before
 				// WithIdleTimeout: WithProtocol replaces the whole protocol
 				// options block, while WithIdleTimeout merges into it.
-				if isGRPCService(m, ns, name, port) {
+				if isGRPCService(m, ns, name, port) || isH2CService(m, ns, name, port) {
 					mutators = append(mutators, WithProtocol(HTTPVersion2))
 				}
 				mutators = append(mutators,
@@ -562,16 +591,8 @@ func (i *defaultTranslator) getClusters(m *model.Model) []dolphinv1.XDSResource 
 					WithOutlierDetection(true),
 				)
 
-				if port == "443" {
-					hostname := ""
-					for _, listener := range m.HTTP {
-						for _, route := range listener.Routes {
-							if len(route.Hostnames) > 0 {
-								hostname = route.Hostnames[0]
-							}
-						}
-					}
-					mutators = append(mutators, WithUpstreamTLS(i.secretsNamespace, "example-cert", hostname))
+				if backendTLS := findBackendTLS(m, ns, name, port); backendTLS != nil {
+					mutators = append(mutators, WithUpstreamTLS(i.secretsNamespace, backendTLS.ValidationSecret, backendTLS.SNI))
 				}
 				envoyClusters[clusterName], _ = NewHTTPCluster(clusterName, clusterServiceName, mutators...)
 			}
