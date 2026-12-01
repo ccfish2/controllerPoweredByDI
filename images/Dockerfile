@@ -11,7 +11,7 @@ ARG GO_TAGS_FLAGS="containered_operator"
 WORKDIR /app
 
 # Cache modules
-COPY ../go.mod ../go.sum ./
+COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .

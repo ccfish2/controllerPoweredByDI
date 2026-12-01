@@ -186,9 +186,9 @@ func listenerProgrammedCondition(generation int64, ready bool, reason gatewayv1.
 		return metav1.Condition{
 			Type:               string(gatewayv1.ListenerConditionProgrammed),
 			Status:             metav1.ConditionFalse,
+			ObservedGeneration: generation,
 			Reason:             string(reason),
 			Message:            msg,
-			ObservedGeneration: generation,
 			LastTransitionTime: metav1.NewTime(time.Now()),
 		}
 	}
@@ -230,6 +230,42 @@ func gwStsReadyCondition(gw *gatewayv1.Gateway, scheduled bool, msg string) meta
 			LastTransitionTime: metav1.NewTime(time.Now()),
 		}
 
+	}
+}
+
+// setGatewayListenersAddressNotReady keeps every listener's Programmed
+// condition pending until the Gateway has a usable Service address. Listener
+// validity is reported independently through Accepted and ResolvedRefs.
+func setGatewayListenersAddressNotReady(gw *gatewayv1.Gateway) {
+	for i := range gw.Status.Listeners {
+		listener := &gw.Status.Listeners[i]
+		listener.Conditions = merge(listener.Conditions, listenerProgrammedCondition(
+			gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Address not ready yet",
+		))
+	}
+}
+
+// setGatewayListenersUnresolvedAddressNotReady marks listeners that cannot
+// yet be programmed because they are rejected or have unresolved references.
+// Valid accepted listeners retain their Programmed condition.
+func setGatewayListenersUnresolvedAddressNotReady(gw *gatewayv1.Gateway) {
+	for i := range gw.Status.Listeners {
+		listener := &gw.Status.Listeners[i]
+		accepted, resolved := false, false
+		for _, condition := range listener.Conditions {
+			switch condition.Type {
+			case string(gatewayv1.ListenerConditionAccepted):
+				accepted = condition.Status == metav1.ConditionTrue
+			case string(gatewayv1.ListenerConditionResolvedRefs):
+				resolved = condition.Status == metav1.ConditionTrue
+			}
+		}
+		if accepted && resolved {
+			continue
+		}
+		listener.Conditions = merge(listener.Conditions, listenerProgrammedCondition(
+			gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Address not ready yet",
+		))
 	}
 }
 

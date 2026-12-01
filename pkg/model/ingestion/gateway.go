@@ -134,7 +134,18 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 			continue
 		}
 
-		httpRoutes := toHTTPRoutes(l, input.HTTPRoutes, input.Services, input.ReferenceGrants, listenerSource)
+		listenerHTTPRoutes := make([]gatewayv1.HTTPRoute, 0, len(input.HTTPRoutes))
+
+		for _, route := range input.HTTPRoutes {
+			if listenerContext.AllowedNamespaces != nil {
+				if _, allowed := listenerContext.AllowedNamespaces[route.Namespace]; !allowed {
+					continue
+				}
+			}
+
+			listenerHTTPRoutes = append(listenerHTTPRoutes, route)
+		}
+		httpRoutes := toHTTPRoutes(l, listenerHTTPRoutes, input.Services, input.ReferenceGrants, listenerSource)
 		httpRoutes = append(httpRoutes,
 			toGRPCRoutes(l, input.GRPCRoutes, input.Services, input.ReferenceGrants)...)
 

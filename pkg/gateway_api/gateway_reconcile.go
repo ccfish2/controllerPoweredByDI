@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/sirupsen/logrus"
+	"google.golang.org/protobuf/encoding/protojson"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	k8serros "k8s.io/apimachinery/pkg/api/errors"
@@ -394,7 +395,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			"serviceType": dgccfg.Spec.Service.Type,
 		}).Info("GatewayClassConfig loaded")
 	}
-	HTTPRoutes := r.filterHTTPRoutesByGateway(ctx, copy, attachedListenerSets, httpRouteList.Items)
+	HTTPRoutes := r.filterHTTPRoutesByGateway(ctx, copy, attachedListenerSets, httpRouteList.Items, namespaceLabels)
 	tcpRoutes := r.filterTCPRoutesByGateway(ctx, gw, attachedListenerSets, tcpRouteList.Items)
 	udpRoutes := r.filterUDPRoutesByGateway(ctx, gw, attachedListenerSets, udpRouteList.Items)
 	tracker.set("build ingestion model")
@@ -474,6 +475,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	var dec *dolphinv1.DolphinEnvoyConfig
 	var svc *corev1.Service
 	var ep *corev1.Endpoints
+	servicePortsChanged := false
 	if len(programmableListenerContexts) > 0 {
 		trans := translation.NewTranslator(r.SecretNamespace, r.IdleTimeoutSeconds, true, false)
 		dec, svc, ep, err = trans.Translate(gatewayModel, dgccfg)
@@ -484,7 +486,6 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
-	servicePortsChanged := false
 	var translatedPorts []string
 	if svc != nil {
 		for _, port := range svc.Spec.Ports {
@@ -500,7 +501,6 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	if svc != nil {
 		tracker.set("ensure Service")
-		var err error
 		servicePortsChanged, err = r.ensureService(ctx, svc)
 		if err != nil {
 			scopedLog.WithError(err).Error("Unable to create Service")
@@ -537,32 +537,39 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.handleReconcileErrorWithStatus(ctx, err, gw, copy)
 	}
 
-	// step 4: update the status of the gateway.
-	// Listener programming is independent of external address assignment.
-	// Keep listeners Pending only when the listener-facing Service ports have
-	// just changed: the data plane may still be converging on the new ports.
+	// step 4: update the Gateway address. Listener programming reflects the
+	// desired Envoy and Service resources and is independent of the timing of
+	// an externally assigned address.
 	tracker.set("set Gateway address")
+	var addressErr error
 	if gatewayHasAcceptedListener(copy) {
-		if err := r.setAddressStatus(ctx, copy); err != nil {
-			scopedLog.WithError(err).Error("Address is not ready")
-			setGatewayAddressNotAssigned(copy)
-			if !servicePortsChanged {
-				setGatewayListenersProgrammed(copy, true, "Listener Programmed")
-			}
-			return r.handleReconcileErrorWithStatus(ctx, err, gw, copy)
+		if servicePortsChanged && svc != nil && svc.Spec.Type == corev1.ServiceTypeLoadBalancer {
+			setGatewayListenersAddressNotReady(copy)
+		} else {
+			setGatewayListenersProgrammed(copy, true, "Listener Programmed")
 		}
-
-		setGatewayListenersProgrammed(copy, true, "Listener Programmed")
+		addressErr = r.setAddressStatus(ctx, copy)
+		if addressErr != nil {
+			scopedLog.WithError(addressErr).Error("Address is not ready")
+			setGatewayListenersUnresolvedAddressNotReady(copy)
+			setGatewayAddressNotAssigned(copy)
+		} else {
+			setGatewayProgrammed(copy, true, "Gateway Programmed")
+		}
+	} else {
+		setGatewayListenersNotValid(copy)
+		setGatewayListenersAddressNotReady(copy)
 	}
 
 	tracker.set("update Gateway status")
-	if gatewayHasAcceptedListener(copy) {
-		setGatewayProgrammed(copy, true, "Gateway Programmed")
-	} else {
-		setGatewayListenersNotValid(copy)
-	}
 	if err := r.updateStatus(ctx, gw, copy); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update Gateway status: %w", err)
+	}
+	if addressErr != nil {
+		// Persist listener and Gateway conditions before returning the error so
+		// controller-runtime retries address assignment without regressing the
+		// already-programmed listeners to Pending.
+		return controllerruntime.Fail(addressErr)
 	}
 	scopedLog.Info("Successfully reconciled Gateway")
 	return reconcile.Result{}, nil
@@ -1261,8 +1268,8 @@ func (r *gatewayReconciler) ensureCiliumEnvoyConfig(ctx context.Context, desired
 		}
 		return decoded, nil
 	}
-
 	spec := map[string]any{}
+	sharedListenerFilterChainCount := 0
 	if len(desired.Spec.BackendServices) > 0 {
 		value, err := toUnstructured(desired.Spec.BackendServices)
 		if err != nil {
@@ -1271,20 +1278,55 @@ func (r *gatewayReconciler) ensureCiliumEnvoyConfig(ctx context.Context, desired
 		spec["backendServices"] = value
 	}
 	if len(desired.Spec.Resources) > 0 {
-		value, err := toUnstructured(desired.Spec.Resources)
-		if err != nil {
-			return fmt.Errorf("failed to encode DolphinEnvoyConfig resources: %w", err)
+		resources := make([]any, 0, len(desired.Spec.Resources))
+		for i := range desired.Spec.Resources {
+			resource := &desired.Spec.Resources[i]
+			if resource.Any == nil {
+				return fmt.Errorf("DolphinEnvoyConfig resource %d has no Any payload", i)
+			}
+
+			// Marshal the Any itself, not its binary Value. ProtoJSON expands
+			// the type URL and preserves Envoy fields (including nested Any
+			// configs and explicit default durations) in the CEC resource shape.
+			encoded, err := protojson.Marshal(resource.Any)
+			if err != nil {
+				return fmt.Errorf("failed to encode Envoy resource %d (%s): %w", i, resource.Any.TypeUrl, err)
+			}
+			var object map[string]any
+			if err := json.Unmarshal(encoded, &object); err != nil {
+				return fmt.Errorf("failed to decode JSON for Envoy resource %d: %w", i, err)
+			}
+			if object["@type"] == "type.googleapis.com/envoy.config.listener.v3.Listener" && object["name"] == "listener" {
+				filterChains, _ := object["filterChains"].([]any)
+				sharedListenerFilterChainCount = len(filterChains)
+			}
+
+			resources = append(resources, object)
 		}
-		spec["resources"] = value
+		spec["resources"] = resources
 	}
 	if len(desired.Spec.Services) > 0 {
-		value, err := toUnstructured(desired.Spec.Services)
-		if err != nil {
-			return fmt.Errorf("failed to encode DolphinEnvoyConfig services: %w", err)
+		services := make([]any, 0, len(desired.Spec.Services))
+		for _, service := range desired.Spec.Services {
+			ports := make([]any, 0, len(service.Ports))
+			for _, port := range service.Ports {
+				ports = append(ports, port)
+			}
+			encodedService := map[string]any{
+				"name":      service.Name,
+				"namespace": service.Namespace,
+				"ports":     ports,
+			}
+			if service.Listener != "" ||
+				(len(service.Ports) > 1 && sharedListenerFilterChainCount == 1) {
+				encodedService["listener"] = service.Listener
+			}
+			services = append(services, encodedService)
 		}
-		spec["services"] = value
+		spec["services"] = services
 	}
 
+	key := client.ObjectKey{Namespace: desired.Namespace, Name: desired.Name}
 	cec := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "cilium.io/v2",
 		"kind":       "CiliumEnvoyConfig",
@@ -1293,14 +1335,31 @@ func (r *gatewayReconciler) ensureCiliumEnvoyConfig(ctx context.Context, desired
 			"namespace": desired.Namespace,
 		},
 	}}
-	_, err := controllerutil.CreateOrPatch(ctx, r.Client, cec, func() error {
-		if err := unstructured.SetNestedMap(cec.Object, spec, "spec"); err != nil {
-			return err
-		}
+	current := &unstructured.Unstructured{}
+	current.SetAPIVersion("cilium.io/v2")
+	current.SetKind("CiliumEnvoyConfig")
+	err := r.Client.Get(ctx, key, current)
+	if k8serrors.IsNotFound(err) {
+		cec.Object["spec"] = spec
 		cec.SetOwnerReferences(desired.OwnerReferences)
+		if err := r.Client.Create(ctx, cec); err != nil {
+			return fmt.Errorf("failed to create CiliumEnvoyConfig: %w", err)
+		}
 		return nil
-	})
-	return err
+	}
+	if err != nil {
+		return fmt.Errorf("failed to get CiliumEnvoyConfig: %w", err)
+	}
+
+	// Use a full Update rather than a merge patch. Merge-patch generation can
+	// elide empty scalar values such as services[].listener="", even though
+	// that explicit empty value is part of the Cilium service mapping.
+	current.Object["spec"] = spec
+	current.SetOwnerReferences(desired.OwnerReferences)
+	if err := r.Client.Update(ctx, current); err != nil {
+		return fmt.Errorf("failed to update CiliumEnvoyConfig: %w", err)
+	}
+	return nil
 }
 
 func (r *gatewayReconciler) ensureEndpoints(ctx context.Context, desired *corev1.Endpoints) error {
@@ -1322,7 +1381,9 @@ func (r *gatewayReconciler) ensureService(ctx context.Context, desired *corev1.S
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	servicePortsChanged := false
 	if err == nil {
-		servicePortsChanged = gatewayServicePortsChanged(existing, desired)
+		servicePortsChanged = len(existing.Spec.Ports) > 0 &&
+			len(existing.Status.LoadBalancer.Ingress) == 0 &&
+			gatewayServicePortsChanged(existing, desired)
 	} else if !k8serrors.IsNotFound(err) {
 		return false, err
 	}
@@ -1506,7 +1567,7 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 					gw.GetGeneration(),
 					false,
 					gatewayv1.ListenerReasonPending,
-					"Address not ready yet",
+					"Listener configuration not programmed yet",
 				),
 			)
 		case invalidRouteKinds:
@@ -1520,19 +1581,23 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 			} else {
 				conds = append(conds,
 					gatewayListenerAcceptedCondition(gw, true, "Listener Accepted"),
-					listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Address not ready yet"),
+					listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Listener configuration not programmed yet"),
 				)
 			}
 		default:
-			conds = append(conds, listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Address not ready yet"))
-			conds = append(conds, gatewayListenerAcceptedCondition(gw, true, "Listener Accepted"))
+			// Gateway API listener conditions are emitted in stable type order.
+			// Programmed starts Pending while the desired Service and Envoy
+			// resources are being reconciled; address assignment is Gateway-level.
 			conds = append(conds, metav1.Condition{
 				Type:               string(gatewayv1.ListenerConditionResolvedRefs),
 				Status:             metav1.ConditionTrue,
 				Reason:             string(gatewayv1.ListenerReasonResolvedRefs),
 				Message:            "Resolved Refs",
+				ObservedGeneration: gw.GetGeneration(),
 				LastTransitionTime: metav1.Now(),
 			})
+			conds = append(conds, gatewayListenerAcceptedCondition(gw, true, "Listener Accepted"))
+			conds = append(conds, listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending, "Listener configuration not programmed yet"))
 		}
 
 		if l.TLS != nil {
@@ -1586,13 +1651,13 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 				listenerAcceptedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonInvalid,
 					"Listener not valid. "+strings.Join(invalidMsgs, " ")),
 				listenerProgrammedCondition(gw.GetGeneration(), false, gatewayv1.ListenerReasonPending,
-					"Address not ready yet"),
+					"Listener configuration not programmed yet"),
 			)
 		}
 		gwSource := gatewayFQR(gw)
 		var attachedRoutes int32
 		attachedRoutes += int32(len(r.filterHTTPRoutesByListener(ctx, gw, &l, &gwSource, httpRoutes.Items, namespaceLabels)))
-		attachedRoutes += int32(len(r.filterTLSRoutesByListener(ctx, gw, &l, tlsRoutes.Items)))
+		attachedRoutes += int32(len(r.filterTLSRoutesByListener(ctx, gw, &l, tlsRoutes.Items, namespaceLabels)))
 		attachedRoutes += int32(len(r.filterGRPCRoutesByListener(ctx, gw, &l, grpcRoutes.Items, namespaceLabels)))
 		attachedRoutes += int32(len(r.filterTCPRoutesByListener(ctx, gw, &l, &gwSource, tcpRoutes.Items, namespaceLabels)))
 		attachedRoutes += int32(len(r.filterUDPRoutesByListener(ctx, gw, &l, &gwSource, udpRoutes.Items, namespaceLabels)))
@@ -1689,7 +1754,7 @@ func (r *gatewayReconciler) filterHTTPRoutesByListener(ctx context.Context, gw *
 	var filtered []gatewayv1.HTTPRoute
 	for _, route := range routes {
 		if isAttachable(ctx, gw, &route, route.Status.Parents) &&
-			isAllowed(ctx, r.Client, gw, &route) &&
+			listenerisAllowed(gw, listener, &route, namespaceLabels) &&
 			len(computeHostsForListener(listener, route.Spec.Hostnames)) > 0 &&
 			parentRefMatched(gw, listener, route.GetNamespace(), route.Spec.ParentRefs) {
 			filtered = append(filtered, route)
@@ -1699,11 +1764,11 @@ func (r *gatewayReconciler) filterHTTPRoutesByListener(ctx context.Context, gw *
 }
 
 // permited, and matched
-func (r *gatewayReconciler) filterTLSRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, routes []gatewayv1.TLSRoute, attachedListenerSets ...gatewayv1.ListenerSet) []gatewayv1.TLSRoute {
+func (r *gatewayReconciler) filterTLSRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, routes []gatewayv1.TLSRoute, namespaceLabels helpers.NamespaceLabelIndex, attachedListenerSets ...gatewayv1.ListenerSet) []gatewayv1.TLSRoute {
 	var filtered []gatewayv1.TLSRoute
 	for _, route := range routes {
 		if isAttachable(ctx, gw, &route, route.Status.Parents) &&
-			isAllowed(ctx, r.Client, gw, &route) &&
+			listenerisAllowed(gw, listener, &route, namespaceLabels) &&
 			len(computeHostsForListener(listener, route.Spec.Hostnames)) > 0 &&
 			parentRefMatched(gw, listener, route.GetNamespace(), route.Spec.ParentRefs) {
 			filtered = append(filtered, route)
@@ -1787,9 +1852,10 @@ func (r *gatewayReconciler) mergeListeners(
 	var merged []ingestion.ListenerWithContext
 	for _, listener := range gw.Spec.Listeners {
 		merged = append(merged, ingestion.ListenerWithContext{
-			Listener:         listener,
-			Source:           gwSource,
-			SourceGeneration: gw.Generation,
+			Listener:          listener,
+			Source:            gwSource,
+			SourceGeneration:  gw.Generation,
+			AllowedNamespaces: resolveAllowedNamespaces(ctx, r.Client, gw.GetNamespace(), listener, scopedLog),
 		})
 	}
 
@@ -2061,7 +2127,7 @@ func loadBalancerAddresses(ingresses []corev1.LoadBalancerIngress) ([]gatewayv1.
 	return addresses, nil
 }
 
-func (r *gatewayReconciler) filterHTTPRoutesByGateway(ctx context.Context, gw *gatewayv1.Gateway, attachedListenerSets []gatewayv1.ListenerSet, routes []gatewayv1.HTTPRoute) []gatewayv1.HTTPRoute {
+func (r *gatewayReconciler) filterHTTPRoutesByGateway(ctx context.Context, gw *gatewayv1.Gateway, attachedListenerSets []gatewayv1.ListenerSet, routes []gatewayv1.HTTPRoute, namespaceLabels helpers.NamespaceLabelIndex) []gatewayv1.HTTPRoute {
 	var filtered []gatewayv1.HTTPRoute
 	listeners := r.mergeListeners(ctx, logrus.New().WithContext(ctx), gw, attachedListenerSets)
 	for _, route := range routes {
@@ -2081,7 +2147,7 @@ func (r *gatewayReconciler) filterHTTPRoutesByGateway(ctx context.Context, gw *g
 				}
 				continue
 			}
-			if listenerisAllowed(gw, listener, &route, nil) {
+			if listenerisAllowed(gw, listener, &route, namespaceLabels) {
 				filtered = append(filtered, route)
 				break
 			}

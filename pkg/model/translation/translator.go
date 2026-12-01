@@ -449,9 +449,8 @@ func (i *defaultTranslator) getGatewayHTTPListeners(m *model.Model) []dolphinv1.
 		if i.useProxyProtocol {
 			mutators = append(mutators, WithProxyProtocol())
 		}
-		// Gateway API listeners use an empty internal-address config. Keep
-		// this consistent with the established Gateway listener builder; the
-		// per-port path must not inherit the Ingress trusted-CIDR defaults.
+		// Gateway API per-port listeners use an empty internal-address config.
+		// They must not inherit the shared Ingress trusted-CIDR defaults.
 		resource, err := NewGatewayHTTPListenerWithDefaults(name, name, i.secretsNamespace,
 			tls, len(listener.TLS) > 0, alpn, false, false, mutators...)
 		if err == nil {

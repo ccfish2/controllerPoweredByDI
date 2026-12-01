@@ -32,7 +32,7 @@ type HTTPRouteInput struct {
 }
 
 func (h *HTTPRouteInput) SetParentCondition(ref gatewayv1.ParentReference, condition metav1.Condition) {
-	// fill in the condition
+	ref = defaultGatewayParentReference(ref)
 	condition.LastTransitionTime = metav1.NewTime(time.Now())
 	condition.ObservedGeneration = h.HTTPRoute.GetGeneration()
 
@@ -41,9 +41,30 @@ func (h *HTTPRouteInput) SetParentCondition(ref gatewayv1.ParentReference, condi
 	})
 }
 
+func defaultGatewayParentReference(ref gatewayv1.ParentReference) gatewayv1.ParentReference {
+	isGateway := ref.Kind == nil || *ref.Kind == gatewayv1.Kind("Gateway")
+	if ref.Group != nil && *ref.Group != gatewayv1.GroupName {
+		isGateway = false
+	}
+	if isGateway {
+		if ref.Group == nil {
+			group := gatewayv1.Group(gatewayv1.GroupName)
+			ref.Group = &group
+		}
+		if ref.Kind == nil {
+			kind := gatewayv1.Kind("Gateway")
+			ref.Kind = &kind
+		}
+	}
+	return ref
+}
+
 func (h *HTTPRouteInput) mergeStatusConditions(parentRef gatewayv1.ParentReference, updates []metav1.Condition) {
 	index := -1
-	for i, parent := range h.HTTPRoute.Status.RouteStatus.Parents {
+	parentRef = defaultGatewayParentReference(parentRef)
+	for i := range h.HTTPRoute.Status.RouteStatus.Parents {
+		parent := &h.HTTPRoute.Status.RouteStatus.Parents[i]
+		parent.ParentRef = defaultGatewayParentReference(parent.ParentRef)
 		if reflect.DeepEqual(parent.ParentRef, parentRef) {
 			index = i
 			break
