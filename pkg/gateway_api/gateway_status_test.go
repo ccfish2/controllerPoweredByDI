@@ -203,6 +203,37 @@ func Test_setGatewayAddressNotAssigned(t *testing.T) {
 	}
 }
 
+func Test_setGatewayUnsupportedAddress(t *testing.T) {
+	gw := &gatewayv1.Gateway{
+		ObjectMeta: meatav1.ObjectMeta{Generation: 3},
+		Status: gatewayv1.GatewayStatus{
+			Addresses: []gatewayv1.GatewayStatusAddress{{Value: "192.0.2.1"}},
+			Listeners: []gatewayv1.ListenerStatus{{Name: "http"}},
+		},
+	}
+
+	setGatewayUnsupportedAddress(gw)
+
+	assert.Len(t, gw.Status.Conditions, 2)
+	assert.Equal(t, meatav1.ConditionFalse, gw.Status.Conditions[0].Status)
+	assert.Equal(t, string(gatewayv1.GatewayReasonUnsupportedAddress), gw.Status.Conditions[0].Reason)
+	assert.EqualValues(t, 3, gw.Status.Conditions[0].ObservedGeneration)
+	assert.Empty(t, gw.Status.Listeners)
+	assert.Empty(t, gw.Status.Addresses)
+}
+
+func Test_hasUnsupportedGatewayAddress(t *testing.T) {
+	custom := gatewayv1.AddressType("example.com/static")
+	ip := gatewayv1.IPAddressType
+	hostname := gatewayv1.HostnameAddressType
+
+	assert.False(t, hasUnsupportedGatewayAddress(nil))
+	assert.False(t, hasUnsupportedGatewayAddress([]gatewayv1.GatewaySpecAddress{{Value: "192.0.2.1"}}))
+	assert.False(t, hasUnsupportedGatewayAddress([]gatewayv1.GatewaySpecAddress{{Type: &ip, Value: "192.0.2.1"}}))
+	assert.False(t, hasUnsupportedGatewayAddress([]gatewayv1.GatewaySpecAddress{{Type: &hostname, Value: "lb.example.test"}}))
+	assert.True(t, hasUnsupportedGatewayAddress([]gatewayv1.GatewaySpecAddress{{Type: &custom, Value: "static"}}))
+}
+
 func Test_setGatewayListenersProgrammedRequiresAcceptedAndResolvedRefs(t *testing.T) {
 	gw := &gatewayv1.Gateway{ObjectMeta: meatav1.ObjectMeta{Generation: 3}}
 	gw.Status.Listeners = []gatewayv1.ListenerStatus{

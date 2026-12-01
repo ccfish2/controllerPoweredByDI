@@ -1,0 +1,98 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: same-namespace
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: dolphin
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grpc-infra-backend-v1
+  namespace: gateway-conformance-infra
+spec:
+  ports:
+    - name: grpc
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+      port: 8080
+      targetPort: 3000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grpc-infra-backend-v2
+  namespace: gateway-conformance-infra
+spec:
+  ports:
+    - name: grpc
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+      port: 8080
+      targetPort: 3000
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: grpc-header-matching
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+    - name: same-namespace
+  rules:
+    # Matches "version: one"
+    - matches:
+        - headers:
+            - name: version
+              value: one
+      backendRefs:
+        - name: grpc-infra-backend-v1
+          port: 8080
+    # Matches "version: two"
+    - matches:
+        - headers:
+            - name: version
+              value: two
+      backendRefs:
+        - name: grpc-infra-backend-v2
+          port: 8080
+    # Matches "version: two" AND "color: orange"
+    - matches:
+        - headers:
+            - name: version
+              value: two
+            - name: color
+              value: orange
+      backendRefs:
+        - name: grpc-infra-backend-v1
+          port: 8080
+    # Matches "color: blue" OR "color: green"
+    - matches:
+        - headers:
+            - name: color
+              value: blue
+        - headers:
+            - name: color
+              value: green
+      backendRefs:
+        - name: grpc-infra-backend-v1
+          port: 8080
+    # Matches "color: red" OR "color: yellow"
+    - matches:
+        - headers:
+            - name: color
+              value: red
+        - headers:
+            - name: color
+              value: yellow
+      backendRefs:
+        - name: grpc-infra-backend-v2
+          port: 8080

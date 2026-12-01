@@ -228,6 +228,19 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		scopedLog.Debug("GatewayClass does not have matching controller name, doing nothing")
 		return controllerruntime.Success()
 	}
+	if hasUnsupportedGatewayAddress(gw.Spec.Addresses) {
+		scopedLog.Info("Gateway rejected: unsupported address type")
+		tracker.set("delete EnvoyConfigs for Gateway with unsupported address")
+		if err := r.deleteEnvoyConfigs(ctx, gw); err != nil {
+			scopedLog.WithError(err).Error("Unable to delete EnvoyConfigs")
+			return r.handleReconcileErrorWithStatus(ctx, err, gw, copy)
+		}
+		setGatewayUnsupportedAddress(copy)
+		if err := r.updateStatus(ctx, gw, copy); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to update Gateway status: %w", err)
+		}
+		return controllerruntime.Success()
+	}
 	// Reject Gateways we cannot honour before listing routes or creating any
 	// resources. This is a user configuration error, so record it in status
 	// and do not return an error (a retry cannot fix it).
@@ -574,6 +587,20 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	scopedLog.Info("Successfully reconciled Gateway")
 	return reconcile.Result{}, nil
+}
+
+func hasUnsupportedGatewayAddress(addresses []gatewayv1.GatewaySpecAddress) bool {
+	for _, address := range addresses {
+		if address.Type == nil {
+			continue
+		}
+		switch *address.Type {
+		case gatewayv1.IPAddressType, gatewayv1.HostnameAddressType:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // acceptedListeners is an ordered accumulator of listeners that have already

@@ -48,6 +48,30 @@ func setGatewayListenersNotValid(gw *gatewayv1.Gateway) {
 // which this controller does not support.
 const gatewayInfrastructureParametersRefUnsupportedMsg = "Invalid Gateway parameters: spec.infrastructure.parametersRef is not supported"
 
+func setGatewayUnsupportedAddress(gw *gatewayv1.Gateway) {
+	now := metav1.NewTime(time.Now())
+	gw.Status.Conditions = merge(gw.Status.Conditions,
+		metav1.Condition{
+			Type:               string(gatewayv1.GatewayConditionAccepted),
+			Status:             metav1.ConditionFalse,
+			Reason:             string(gatewayv1.GatewayReasonUnsupportedAddress),
+			Message:            "Unsupported Gateway address, address type is not supported",
+			ObservedGeneration: gw.GetGeneration(),
+			LastTransitionTime: now,
+		},
+		metav1.Condition{
+			Type:               string(gatewayv1.GatewayConditionProgrammed),
+			Status:             metav1.ConditionFalse,
+			Reason:             string(gatewayv1.GatewayReasonListenersNotReady),
+			Message:            "Address is not ready",
+			ObservedGeneration: gw.GetGeneration(),
+			LastTransitionTime: now,
+		},
+	)
+	gw.Status.Listeners = nil
+	gw.Status.Addresses = nil
+}
+
 // setGatewayInvalidParameters rejects a Gateway whose parameters cannot be
 // honoured: Accepted=False/InvalidParameters, and Programmed=Unknown/Pending
 // because nothing is programmed until the Gateway is accepted.

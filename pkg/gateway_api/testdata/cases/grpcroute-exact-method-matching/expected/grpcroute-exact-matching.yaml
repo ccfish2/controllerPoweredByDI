@@ -1,0 +1,53 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: exact-matching
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: same-namespace
+  rules:
+  - backendRefs:
+    - group: ""
+      kind: Service
+      name: grpc-infra-backend-v1
+      port: 8080
+      weight: 1
+    matches:
+    - method:
+        method: Echo
+        service: gateway_api_conformance.echo_basic.grpcecho.GrpcEcho
+        type: Exact
+  - backendRefs:
+    - group: ""
+      kind: Service
+      name: grpc-infra-backend-v2
+      port: 8080
+      weight: 1
+    matches:
+    - method:
+        method: EchoTwo
+        service: gateway_api_conformance.echo_basic.grpcecho.GrpcEcho
+        type: Exact
+status:
+  parents:
+  - conditions:
+    - lastTransitionTime: "2026-12-01T19:27:35Z"
+      message: Accepted GRPCRoute
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-01T19:27:35Z"
+      message: Service reference is valid
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    controllerName: io.dolphin/gateway-controller
+    parentRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: same-namespace
