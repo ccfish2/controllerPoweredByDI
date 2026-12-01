@@ -400,7 +400,7 @@ func (m *RoutesStsMgr) runGatewayRouteChecks(
 		"parent_name", string(parent.Name),
 	)
 
-	return nil
+	return runCheckFuncs(input, parent, backendCheckFuncs, "Backend")
 }
 
 // runCommonRouteChecks runs all the checks that are common across all supported Route types.

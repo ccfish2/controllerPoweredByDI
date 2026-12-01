@@ -381,7 +381,16 @@ func applyDocs(ctx context.Context, docs []*unstructured.Unstructured) {
 
 		err := caseClient.Create(ctx, u)
 		if u.GetKind() == "Namespace" && apierrors.IsAlreadyExists(err) {
-			// created by ensureNamespaces or by an earlier case; namespaces are never deleted in envtest
+			// ensureNamespaces may have created this namespace before applyDocs
+			// reached the explicit Namespace document. Apply its metadata so
+			// namespace-selector cases observe the labels declared by the fixture.
+			current := &corev1.Namespace{}
+			Expect(caseClient.Get(ctx, client.ObjectKey{Name: u.GetName()}, current)).To(Succeed())
+			patch := client.MergeFrom(current.DeepCopy())
+			current.SetLabels(mergeMaps(current.GetLabels(), u.GetLabels()))
+			current.SetAnnotations(mergeMaps(current.GetAnnotations(), u.GetAnnotations()))
+			Expect(caseClient.Patch(ctx, current, patch)).To(Succeed(),
+				"applying metadata for Namespace %s", u.GetName())
 			continue
 		}
 		Expect(err).NotTo(HaveOccurred(), "creating %s %s/%s", u.GetKind(), u.GetNamespace(), u.GetName())
@@ -391,6 +400,20 @@ func applyDocs(ctx context.Context, docs []*unstructured.Unstructured) {
 			Expect(caseClient.Status().Update(ctx, u)).To(Succeed(), "setting status of %s %s/%s", u.GetKind(), u.GetNamespace(), u.GetName())
 		}
 	}
+}
+
+func mergeMaps(left, right map[string]string) map[string]string {
+	if left == nil && right == nil {
+		return nil
+	}
+	merged := make(map[string]string, len(left)+len(right))
+	for key, value := range left {
+		merged[key] = value
+	}
+	for key, value := range right {
+		merged[key] = value
+	}
+	return merged
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,44 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: omit-sectionname-listeners
+  namespace: gateway-conformance-infra-label
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: gateway-omit-sectionname-listeners
+    namespace: gateway-conformance-infra-label
+  rules:
+  - backendRefs:
+    - group: ""
+      kind: Service
+      name: infra-backend-v1
+      namespace: gateway-conformance-infra
+      port: 8080
+      weight: 1
+    matches:
+    - path:
+        type: PathPrefix
+        value: /
+status:
+  parents:
+  - conditions:
+    - lastTransitionTime: "2026-12-01T17:02:38Z"
+      message: Accepted HTTPRoute
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-01T17:02:38Z"
+      message: Cross namespace references are not allowed
+      observedGeneration: 1
+      reason: RefNotPermitted
+      status: "False"
+      type: ResolvedRefs
+    controllerName: io.dolphin/gateway-controller
+    parentRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-omit-sectionname-listeners
+      namespace: gateway-conformance-infra-label
