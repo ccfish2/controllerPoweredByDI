@@ -27,8 +27,9 @@ type HTTPRouteInput struct {
 	HTTPRoute      *gatewayv1.HTTPRoute
 	ControllerName string
 
-	gateways      map[gatewayv1.ParentReference]ListenerOwner
-	gammaServices map[gatewayv1.ParentReference]*corev1.Service
+	gateways       map[gatewayv1.ParentReference]ListenerOwner
+	parentGateways map[gatewayv1.ParentReference]*gatewayv1.Gateway
+	gammaServices  map[gatewayv1.ParentReference]*corev1.Service
 }
 
 func (h *HTTPRouteInput) SetParentCondition(ref gatewayv1.ParentReference, condition metav1.Condition) {
@@ -102,7 +103,24 @@ func (h *HTTPRouteInput) GetRules() []GenericRule {
 }
 
 func (h *HTTPRouteInput) GetGateway(parent gatewayv1.ParentReference) (*gatewayv1.Gateway, error) {
-	return nil, nil
+	if h.parentGateways == nil {
+		h.parentGateways = make(map[gatewayv1.ParentReference]*gatewayv1.Gateway)
+	}
+	if gw, ok := h.parentGateways[parent]; ok {
+		return gw, nil
+	}
+
+	ns := helpers.NamespaceDerefOr(parent.Namespace, h.GetNamespace())
+	gw := &gatewayv1.Gateway{}
+	if err := h.Client.Get(h.Ctx, client.ObjectKey{Namespace: ns, Name: string(parent.Name)}, gw); err != nil {
+		if !k8serrors.IsNotFound(err) {
+			return nil, fmt.Errorf("error while getting gateway: %w", err)
+		}
+		return nil, fmt.Errorf("gateway %q does not exist: %w", parent.Name, err)
+	}
+
+	h.parentGateways[parent] = gw
+	return gw, nil
 }
 
 func (h *HTTPRouteInput) SetAllParentCondition(condition metav1.Condition) {

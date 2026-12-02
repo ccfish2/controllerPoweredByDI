@@ -400,6 +400,9 @@ func (m *RoutesStsMgr) runGatewayRouteChecks(
 		"parent_name", string(parent.Name),
 	)
 
+	if err := runCheckFuncs(input, parent, gatewayCheckFuncs, "Gateway"); err != nil {
+		return err
+	}
 	return runCheckFuncs(input, parent, backendCheckFuncs, "Backend")
 }
 
