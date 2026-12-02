@@ -806,6 +806,7 @@ var snapshotKinds = []schema.GroupVersionKind{
 	mkGVK("gateway.networking.k8s.io", "v1", "TLSRoute"),
 	mkGVK("gateway.networking.k8s.io", "v1", "GRPCRoute"),
 	mkGVK("gateway.networking.k8s.io", "v1", "ListenerSet"),
+	mkGVK("gateway.networking.k8s.io", "v1", "BackendTLSPolicy"),
 	mkGVK("dolphin.io", "v1", "DolphinEnvoyConfig"),
 	mkGVK("cilium.io", "v2", "CiliumEnvoyConfig"),
 }
