@@ -1,0 +1,61 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: same-namespace-with-https-listener
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: dolphin
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - group: ""
+        kind: Secret
+        name: tls-validity-checks-certificate
+      mode: Terminate
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-02T21:07:53Z"
+    message: No Accepted Listeners
+    observedGeneration: 1
+    reason: ListenersNotValid
+    status: "False"
+    type: Accepted
+  - lastTransitionTime: "2026-12-02T21:07:53Z"
+    message: No Accepted Listeners
+    observedGeneration: 1
+    reason: ListenersNotValid
+    status: "False"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 1
+    conditions:
+    - lastTransitionTime: "2026-12-02T21:07:53Z"
+      message: Listener not valid. Invalid CertificateRef, secrets "tls-validity-checks-certificate"
+        not found
+      observedGeneration: 1
+      reason: Invalid
+      status: "False"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T21:07:53Z"
+      message: Address not ready yet
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    - lastTransitionTime: "2026-12-02T21:07:53Z"
+      message: Invalid CertificateRef
+      reason: InvalidCertificateRef
+      status: "False"
+      type: ResolvedRefs
+    name: https
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute

@@ -234,6 +234,18 @@ func buildEnvoyHTTPRoute(route model.HTTPRoute, backends []model.Backend, hostna
 		ResponseHeadersToRemove: getHeadersToRemove(route.ResponseHeaderModifier),
 		TypedPerFilterConfig:    getCORSPerRouteConfig(route.CORS),
 	}
+	if route.RequestRedirect != nil && route.RequestRedirect.Scheme != nil && *route.RequestRedirect.Scheme == "https" {
+		envoyRoute.Match.Headers = append(envoyRoute.Match.Headers, &envoy_config_route_v3.HeaderMatcher{
+			Name: "X-Forwarded-Proto",
+			HeaderMatchSpecifier: &envoy_config_route_v3.HeaderMatcher_StringMatch{
+				StringMatch: &envoy_type_matcher_v3.StringMatcher{
+					MatchPattern: &envoy_type_matcher_v3.StringMatcher_Exact{Exact: "https"},
+					IgnoreCase:   true,
+				},
+			},
+			InvertMatch: true,
+		})
+	}
 
 	if route.RequestRedirect != nil {
 		envoyRoute.Action = getRouteRedirect(route.RequestRedirect, listenerPort)
@@ -319,7 +331,7 @@ func requestMirrorMutation(mirrors []*model.HttpRequestMirror) routeActionMutati
 				Cluster: fmt.Sprintf("%s:%s:%s", m.Backend.Namespace, m.Backend.Name, m.Backend.Port.GetPort()),
 				RuntimeFraction: &envoy_config_core_v3.RuntimeFractionalPercent{
 					DefaultValue: &envoy_type_v3.FractionalPercent{
-						Numerator: 100,
+						Numerator: requestMirrorPercent(m),
 					},
 				},
 			})
@@ -411,7 +423,9 @@ func getRouteAction(route *model.HTTPRoute, backends []model.Backend, BackendHtt
 }
 
 func getRouteRedirect(redirect *model.HTTPRequestRedirectFilter, listenerPort uint32) *envoy_config_route_v3.Route_Redirect {
-	redirectAction := &envoy_config_route_v3.RedirectAction{}
+	redirectAction := &envoy_config_route_v3.RedirectAction{
+		ResponseCode: envoy_config_route_v3.RedirectAction_FOUND,
+	}
 
 	if redirect.Scheme != nil {
 		redirectAction.SchemeRewriteSpecifier = &envoy_config_route_v3.RedirectAction_SchemeRedirect{
@@ -457,6 +471,13 @@ func getRouteRedirect(redirect *model.HTTPRequestRedirectFilter, listenerPort ui
 	return &envoy_config_route_v3.Route_Redirect{
 		Redirect: redirectAction,
 	}
+}
+
+func requestMirrorPercent(mirror *model.HttpRequestMirror) uint32 {
+	if mirror.Percent == nil {
+		return 100
+	}
+	return uint32(*mirror.Percent)
 }
 
 func getRouteMatch(hostnames []string, hostNameSuffixMatch bool, pathMatch model.StringMatch, headers []model.KeyValueMatch, query []model.KeyValueMatch, method *string) *envoy_config_route_v3.RouteMatch {

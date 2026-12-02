@@ -1,0 +1,99 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-path
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: same-namespace
+  rules:
+  - filters:
+    - requestRedirect:
+        path:
+          replacePrefixMatch: /replacement-prefix
+          type: ReplacePrefixMatch
+        statusCode: 302
+      type: RequestRedirect
+    matches:
+    - path:
+        type: PathPrefix
+        value: /original-prefix
+  - filters:
+    - requestRedirect:
+        path:
+          replaceFullPath: /full-path-replacement
+          type: ReplaceFullPath
+        statusCode: 302
+      type: RequestRedirect
+    matches:
+    - path:
+        type: PathPrefix
+        value: /full
+  - filters:
+    - requestRedirect:
+        hostname: example.org
+        path:
+          replacePrefixMatch: /replacement-prefix
+          type: ReplacePrefixMatch
+        statusCode: 302
+      type: RequestRedirect
+    matches:
+    - path:
+        type: PathPrefix
+        value: /path-and-host
+  - filters:
+    - requestRedirect:
+        path:
+          replacePrefixMatch: /replacement-prefix
+          type: ReplacePrefixMatch
+        statusCode: 301
+      type: RequestRedirect
+    matches:
+    - path:
+        type: PathPrefix
+        value: /path-and-status
+  - filters:
+    - requestRedirect:
+        hostname: example.org
+        path:
+          replaceFullPath: /replacement-full
+          type: ReplaceFullPath
+        statusCode: 302
+      type: RequestRedirect
+    matches:
+    - path:
+        type: PathPrefix
+        value: /full-path-and-host
+  - filters:
+    - requestRedirect:
+        path:
+          replaceFullPath: /replacement-full
+          type: ReplaceFullPath
+        statusCode: 301
+      type: RequestRedirect
+    matches:
+    - path:
+        type: PathPrefix
+        value: /full-path-and-status
+status:
+  parents:
+  - conditions:
+    - lastTransitionTime: "2026-12-02T21:07:51Z"
+      message: Accepted HTTPRoute
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T21:07:51Z"
+      message: Service reference is valid
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    controllerName: io.dolphin/gateway-controller
+    parentRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: same-namespace

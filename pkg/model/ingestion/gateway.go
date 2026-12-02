@@ -504,8 +504,18 @@ func backendRefToModelBackend(be gatewayv1.BackendObjectReference, defaultNamesp
 }
 
 func toHTTPRequestMirror(mirror *gatewayv1.HTTPRequestMirrorFilter, ns string) *model.HttpRequestMirror {
+	percent := mirror.Percent
+	if mirror.Fraction != nil {
+		denominator := int32(100)
+		if mirror.Fraction.Denominator != nil {
+			denominator = *mirror.Fraction.Denominator
+		}
+		converted := int32(int64(mirror.Fraction.Numerator) * 100 / int64(denominator))
+		percent = &converted
+	}
 	return &model.HttpRequestMirror{
 		Backend: model.AddressOf(backendRefToModelBackend(mirror.BackendRef, ns)),
+		Percent: percent,
 	}
 }
 
@@ -815,6 +825,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					SourceRule:             ruleIndex,
 					Hostnames:              matchedHosts,
 					Backends:               bes,
+					BackendHttpFilters:     bakendHttpFilter,
 					DirectResponse:         dr,
 					RequestHeaderFilter:    requestHeaderFilter,
 					ResponseHeaderModifier: responseHeaderFilter,
@@ -836,6 +847,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					Method:                 toHTTPMethod(match.Method),
 					Hostnames:              matchedHosts,
 					Backends:               bes,
+					BackendHttpFilters:     bakendHttpFilter,
 					DirectResponse:         dr,
 					RequestHeaderFilter:    requestHeaderFilter,
 					ResponseHeaderModifier: responseHeaderFilter,

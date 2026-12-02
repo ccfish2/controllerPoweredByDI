@@ -163,6 +163,7 @@ type Timeout struct {
 
 type HttpRequestMirror struct {
 	Backend *Backend `json:"backend,omitempty"`
+	Percent *int32   `json:"percent,omitempty"`
 }
 
 type HTTPRequestRedirectFilter struct {
