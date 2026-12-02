@@ -1,0 +1,6 @@
+reconcile: [gateway]
+rounds: 1
+expectError: false
+useFakeClient: true
+installedCRDs:
+- serviceimports.v1beta1.multicluster.x-k8s.io

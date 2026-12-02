@@ -89,7 +89,7 @@ func TestToHTTPRoutesWithoutFilters(t *testing.T) {
 	}}
 	services := []corev1.Service{{ObjectMeta: v1.ObjectMeta{Name: "backend", Namespace: "dolphin"}}}
 
-	httpRoutes := toHTTPRoutes(listener, routes, services, nil, nil)
+	httpRoutes := toHTTPRoutes(listener, routes, services, nil, nil, nil)
 	require.Len(t, httpRoutes, 1)
 	require.Equal(t, []string{"www.example.com"}, httpRoutes[0].Hostnames)
 	require.Len(t, httpRoutes[0].Backends, 1)
@@ -143,7 +143,7 @@ func TestToHTTPRoutesAllowsCrossNamespaceBackendWithReferenceGrant(t *testing.T)
 		},
 	}}
 
-	httpRoutes := toHTTPRoutes(listener, routes, services, grants, nil)
+	httpRoutes := toHTTPRoutes(listener, routes, services, nil, grants, nil)
 
 	require.Len(t, httpRoutes, 1)
 	require.Len(t, httpRoutes[0].Backends, 1)

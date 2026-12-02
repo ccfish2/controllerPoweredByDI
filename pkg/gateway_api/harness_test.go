@@ -20,6 +20,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -891,7 +892,7 @@ func toAnyMap(m map[string]string) map[string]any {
 func runCase(ctx context.Context, tc testCase) {
 	previousClient := caseClient
 	if tc.Config.UseFakeClient {
-		caseClient = fake.NewClientBuilder().
+		builder := fake.NewClientBuilder().
 			WithScheme(caseScheme).
 			WithStatusSubresource(
 				&corev1.Service{},
@@ -901,8 +902,21 @@ func runCase(ctx context.Context, tc testCase) {
 				&gatewayv1.TLSRoute{},
 				&gatewayv1.BackendTLSPolicy{},
 				&gatewayv1.ListenerSet{},
-			).
-			Build()
+			)
+		if len(tc.Config.InstalledCRDs) > 0 {
+			groupVersions := make([]schema.GroupVersion, 0, len(tc.Config.InstalledCRDs))
+			mapper := meta.NewDefaultRESTMapper(groupVersions)
+			for _, installed := range tc.Config.InstalledCRDs {
+				gvk, _ := schema.ParseKindArg(installed)
+				Expect(gvk).NotTo(BeNil(), "case.yaml installedCRDs: bad entry %q", installed)
+				if gvk.Kind == "serviceimports" {
+					gvk.Kind = "ServiceImport"
+				}
+				mapper.Add(*gvk, meta.RESTScopeNamespace)
+			}
+			builder.WithRESTMapper(mapper)
+		}
+		caseClient = builder.Build()
 		DeferCleanup(func() { caseClient = previousClient })
 	}
 

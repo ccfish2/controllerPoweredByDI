@@ -3,6 +3,7 @@ package ingestion
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ccfish2/controllerPoweredByDI/pkg/model"
 	corev1 "k8s.io/api/core/v1"
@@ -10,7 +11,7 @@ import (
 
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
-	mcsapiv1alpha1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
+	mcsapiv1beta1 "sigs.k8s.io/mcs-api/pkg/apis/v1beta1"
 
 	// myself
 	"github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/helpers"
@@ -57,7 +58,7 @@ type Input struct {
 	ReferenceGrants    []gatewayv1.ReferenceGrant
 	Namespaces         []corev1.Namespace
 	Services           []corev1.Service
-	ServiceImports     []mcsapiv1alpha1.ServiceImport
+	ServiceImports     []mcsapiv1beta1.ServiceImport
 	BackendTLSPolicies helpers.BackendTLSPolicyServiceMap
 }
 
@@ -147,7 +148,7 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 
 			listenerHTTPRoutes = append(listenerHTTPRoutes, route)
 		}
-		httpRoutes := toHTTPRoutes(l, listenerHTTPRoutes, input.Services, input.ReferenceGrants, input.BackendTLSPolicies, listenerSource)
+		httpRoutes := toHTTPRoutes(l, listenerHTTPRoutes, input.Services, input.ServiceImports, input.ReferenceGrants, input.BackendTLSPolicies, listenerSource)
 		httpRoutes = append(httpRoutes,
 			toGRPCRoutes(l, input.GRPCRoutes, input.Services, input.ReferenceGrants)...)
 
@@ -202,7 +203,7 @@ func GatewayAPI(input Input) ([]model.HTTPListener, []model.TLSListener, []model
 				continue
 			}
 
-			httpRoutes := toHTTPRoutes(l, input.HTTPRoutes, input.Services, input.ReferenceGrants, input.BackendTLSPolicies, source)
+			httpRoutes := toHTTPRoutes(l, input.HTTPRoutes, input.Services, input.ServiceImports, input.ReferenceGrants, input.BackendTLSPolicies, source)
 			httpRoutes = append(httpRoutes,
 				toGRPCRoutes(l, input.GRPCRoutes, input.Services, input.ReferenceGrants)...)
 
@@ -684,7 +685,7 @@ func toTLSRoutes(listener gatewayv1beta1.Listener, input []gatewayv1.TLSRoute, s
 	return tlsRoutes
 }
 
-func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, services []corev1.Service, grants []gatewayv1.ReferenceGrant, backendTLSPolicies helpers.BackendTLSPolicyServiceMap, listenerSource ...model.FullyQualifiedResource) []model.HTTPRoute {
+func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, services []corev1.Service, serviceImports []mcsapiv1beta1.ServiceImport, grants []gatewayv1.ReferenceGrant, backendTLSPolicies helpers.BackendTLSPolicyServiceMap, listenerSource ...model.FullyQualifiedResource) []model.HTTPRoute {
 	var httpRoutes []model.HTTPRoute
 
 	for _, r := range input {
@@ -721,19 +722,31 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 			routeSource := fmt.Sprintf("%s/%s", r.Namespace, r.Name)
 			var bakendHttpFilter []*model.BackendHttpFilter
 			bes := make([]model.Backend, 0, len(rule.BackendRefs))
+			timeout := toHTTPRouteTimeout(rule.Timeouts)
 
 			for _, be := range rule.BackendRefs {
 				if !helpers.IsBackendReferenceAllowed(r.GetNamespace(), be.BackendRef.BackendObjectReference, gatewayv1beta1.SchemeGroupVersion.WithKind("HTTPRoute"), grants) {
 					continue
 				}
-				if be.Kind != nil && (*be.Kind) != "Service" || be.Group != nil && (*be.Group) != corev1.GroupName {
+				backendName := string(be.Name)
+				backendRef := be.BackendRef
+				if helpers.IsServiceImport(be.BackendObjectReference) {
+					resolvedName, ok := resolveServiceImportName(be.BackendObjectReference, r.Namespace, serviceImports)
+					if !ok {
+						continue
+					}
+					backendName = resolvedName
+					backendRef.Name = gatewayv1.ObjectName(resolvedName)
+					backendRef.Kind = nil
+					backendRef.Group = nil
+				} else if be.Kind != nil && (*be.Kind) != "Service" || be.Group != nil && (*be.Group) != corev1.GroupName {
 					continue
 				}
 				if be.BackendRef.Port == nil {
 					continue
 				}
-				if serviceExists(string(be.Name), helpers.NamespaceDerefOr(be.Namespace, r.Namespace), services) {
-					backend, allowed := backendWithTLSPolicy(be.BackendRef, r.Namespace, services, backendTLSPolicies)
+				if serviceExists(backendName, helpers.NamespaceDerefOr(be.Namespace, r.Namespace), services) {
+					backend, allowed := backendWithTLSPolicy(backendRef, r.Namespace, services, backendTLSPolicies)
 					if !allowed {
 						continue
 					}
@@ -833,6 +846,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					RequestRedirect:        requestRedirectFilter,
 					Rewrite:                rewriteFilter,
 					CORS:                   cors,
+					Timeout:                timeout,
 				})
 			}
 
@@ -855,6 +869,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					RequestRedirect:        requestRedirectFilter,
 					Rewrite:                rewriteFilter,
 					CORS:                   cors,
+					Timeout:                timeout,
 				})
 			}
 		}
@@ -874,6 +889,7 @@ func backendWithTLSPolicy(
 		if service.Namespace != backend.Namespace || service.Name != backend.Name || ref.Port == nil {
 			continue
 		}
+
 		for _, port := range service.Spec.Ports {
 			if port.Port == int32(*ref.Port) {
 				sectionName = gatewayv1.SectionName(port.Name)
@@ -918,6 +934,19 @@ func backendWithTLSPolicy(
 		ValidationSecret: string(validation.CACertificateRefs[0].Name),
 	}
 	return backend, true
+}
+
+func resolveServiceImportName(ref gatewayv1.BackendObjectReference, defaultNamespace string, serviceImports []mcsapiv1beta1.ServiceImport) (string, bool) {
+	namespace := helpers.NamespaceDerefOr(ref.Namespace, defaultNamespace)
+	for i := range serviceImports {
+		serviceImport := &serviceImports[i]
+		if serviceImport.Namespace != namespace || serviceImport.Name != string(ref.Name) {
+			continue
+		}
+		name, err := helpers.GetServiceName(serviceImport)
+		return name, err == nil
+	}
+	return "", false
 }
 
 func toTLS(tls *gatewayv1.ListenerTLSConfig, grants []gatewayv1.ReferenceGrant, defaultNamespace string) []model.TLSSecret {
@@ -967,6 +996,24 @@ func toHTTPMethod(method *gatewayv1.HTTPMethod) *string {
 		return nil
 	}
 	return model.AddressOf(string(*method))
+}
+
+func toHTTPRouteTimeout(timeouts *gatewayv1.HTTPRouteTimeouts) model.Timeout {
+	var result model.Timeout
+	if timeouts == nil {
+		return result
+	}
+	if timeouts.Request != nil {
+		if parsed, err := time.ParseDuration(string(*timeouts.Request)); err == nil {
+			result.Request = model.AddressOf(parsed)
+		}
+	}
+	if timeouts.BackendRequest != nil {
+		if parsed, err := time.ParseDuration(string(*timeouts.BackendRequest)); err == nil {
+			result.Backend = model.AddressOf(parsed)
+		}
+	}
+	return result
 }
 
 func toPathMatch(match gatewayv1.HTTPRouteMatch) model.StringMatch {

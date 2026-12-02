@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	mcsapiv1beta1 "sigs.k8s.io/mcs-api/pkg/apis/v1beta1"
 
 	//myself
 	controllerruntime "github.com/ccfish2/controllerPoweredByDI/pkg/controller-runtime"
@@ -427,6 +428,19 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return controllerruntime.Fail(err)
 		}
 	}
+	var serviceImports []mcsapiv1beta1.ServiceImport
+	for _, gvk := range r.installedCRDs {
+		if gvk.Kind == helpers.ServiceImportKind {
+			serviceImportList := &mcsapiv1beta1.ServiceImportList{}
+			tracker.set("list ServiceImports")
+			if err := r.Client.List(ctx, serviceImportList); err != nil {
+				scopedLog.WithError(err).Error("Unable to list ServiceImports")
+				return r.handleReconcileErrorWithStatus(ctx, err, copy, gw)
+			}
+			serviceImports = serviceImportList.Items
+			break
+		}
+	}
 	tracker.set("build ingestion model")
 	// GatewayAPI ingestion requires at least one listener source. When every
 	// listener is conflicted, keep the Gateway status reconciliation running
@@ -445,6 +459,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			BackendTLSPolicies: btlspMap,
 			ReferenceGrants:    grants.Items,
 			Services:           servicesList.Items,
+			ServiceImports:     serviceImports,
 			Listeners:          programmableListenerContexts,
 		})
 		gatewayModel = &model.Model{HTTP: httpListeners, TLS: tlsListeners, TCP: tcpListeners, UDP: udpListeners}

@@ -7,12 +7,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapicontrollers "sigs.k8s.io/mcs-api/controllers"
-	mcsapiv1alpha1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
+	mcsapiv1beta1 "sigs.k8s.io/mcs-api/pkg/apis/v1beta1"
 )
 
 // NamespaceLabelIndex is the map
@@ -82,8 +80,8 @@ func GetBackendServiceName(k8sclient client.Client, namespace string, backendObj
 	case IsService(backendObjectReference):
 		return string(backendObjectReference.Name), nil
 
-	case HasServiceImportSupport(k8sclient.Scheme()) && IsServiceImport(backendObjectReference):
-		svcImport := &mcsapiv1alpha1.ServiceImport{}
+	case HasServiceImportSupport(k8sclient) && IsServiceImport(backendObjectReference):
+		svcImport := &mcsapiv1beta1.ServiceImport{}
 		if err := k8sclient.Get(context.Background(), client.ObjectKey{
 			Namespace: namespace,
 			Name:      string(backendObjectReference.Name),
@@ -104,19 +102,17 @@ func GetBackendServiceName(k8sclient client.Client, namespace string, backendObj
 	return backendServiceName, nil
 }
 
-// HasServiceImportSupport return if the ServiceImport CRD is supported.
-// This checks if the MCS API group is registered in the client scheme
-// and it is expected that it is registered only if the ServiceImport
-// CRD has been installed prior to the client setup.
-func HasServiceImportSupport(scheme *runtime.Scheme) bool {
-	return scheme.Recognizes(schema.GroupVersionKind{
-		Group:   mcsapiv1alpha1.GroupVersion.Group,
-		Version: mcsapiv1alpha1.GroupVersion.Version,
-		Kind:    kindServiceImport,
-	})
+// HasServiceImportSupport reports whether the ServiceImport CRD is available
+// through the API server, rather than merely registered in the client scheme.
+func HasServiceImportSupport(k8sclient client.Client) bool {
+	_, err := k8sclient.RESTMapper().RESTMapping(
+		mcsapiv1beta1.SchemeGroupVersion.WithKind(kindServiceImport).GroupKind(),
+		mcsapiv1beta1.SchemeGroupVersion.Version,
+	)
+	return err == nil
 }
 
-func GetServiceName(svcImport *mcsapiv1alpha1.ServiceImport) (string, error) {
+func GetServiceName(svcImport *mcsapiv1beta1.ServiceImport) (string, error) {
 	// ServiceImport gateway api support is conditioned by the fact
 	// that an actual Service backs it. Other implementations of MCS API
 	// are not supported.

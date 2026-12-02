@@ -136,7 +136,7 @@ func CheckHasServiceImportSupport(input Input, parentRef gatewayv1.ParentReferen
 				continue
 			}
 
-			if !helpers.HasServiceImportSupport(input.GetClient().Scheme()) {
+			if !helpers.HasServiceImportSupport(input.GetClient()) {
 				input.SetParentCondition(parentRef, metav1.Condition{
 					Type:   string(gatewayv1.RouteConditionResolvedRefs),
 					Status: metav1.ConditionFalse,

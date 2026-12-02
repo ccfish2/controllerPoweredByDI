@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	mcsapiv1alpha1 "sigs.k8s.io/mcs-api/pkg/apis/v1alpha1"
+	mcsapiv1beta1 "sigs.k8s.io/mcs-api/pkg/apis/v1beta1"
 
 	"github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/indexers"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/predicates"
@@ -232,7 +232,7 @@ func (r *gatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	if serviceImportEnabled {
 		// Watch for changes to Backend Service Imports
-		gatewayBuilder = gatewayBuilder.Watches(&mcsapiv1alpha1.ServiceImport{}, r.enqueueRequestForBackendServiceImport())
+		gatewayBuilder = gatewayBuilder.Watches(&mcsapiv1beta1.ServiceImport{}, r.enqueueRequestForBackendServiceImport())
 	}
 
 	r.logger.Info("Completing Gateway controller registration")
@@ -281,7 +281,7 @@ func (r *gatewayReconciler) hasInstalledCRD(kind string) bool {
 
 func (r *gatewayReconciler) enqueueRequestForBackendServiceImport() handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
-		_, ok := o.(*mcsapiv1alpha1.ServiceImport)
+		_, ok := o.(*mcsapiv1beta1.ServiceImport)
 		if !ok {
 			return nil
 		}
