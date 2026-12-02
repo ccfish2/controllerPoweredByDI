@@ -104,7 +104,7 @@ func WithSocketOption(tcpKeepAlive, tcpKeepIdleInSeconds, tcpKeepAliveProbeInter
 }
 
 // NewHTTPListenerWithDefaults same as NewListener but with default mutators applied.
-func NewHTTPListenerWithDefaults(name string, dolphinSecretNamespace string, tls map[model.TLSSecret][]string, alpn []string, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
+func NewHTTPListenerWithDefaults(name string, dolphinSecretNamespace string, tls map[model.TLSSecret][]string, alpn []string, enableCORS bool, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
 	fns := append(mutatorFunc,
 		WithSocketOption(
 			defaultTCPKeepAlive,
@@ -112,21 +112,22 @@ func NewHTTPListenerWithDefaults(name string, dolphinSecretNamespace string, tls
 			defaultTCPKeepAliveProbeIntervalInSeconds,
 			defaultTCPKeepAliveMaxFailures),
 	)
-	return NewHTTPListener(name, dolphinSecretNamespace, tls, alpn, fns...)
+	return NewHTTPListener(name, dolphinSecretNamespace, tls, alpn, enableCORS, fns...)
 }
 
 // NewHTTPListener creates a new Envoy listener with the given name.
 // The listener will have both secure and insecure filters.
 // Secret Discovery Service (SDS) is used to fetch the TLS certificates.
 // alpn is the ALPN list for the TLS filter chains (grpcALPN for gRPC, nil otherwise).
-func NewHTTPListener(name string, dolphinSecretNamespace string, tls map[model.TLSSecret][]string, alpn []string, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
+func NewHTTPListener(name string, dolphinSecretNamespace string, tls map[model.TLSSecret][]string, alpn []string, enableCORS bool, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
 	var filterChains []*envoy_config_listener.FilterChain
 
 	insecureHttpConnectionManagerName := fmt.Sprintf("%s-insecure", name)
-	insecureHttpConnectionManager, err := NewHTTPConnectionManager(
-		insecureHttpConnectionManagerName,
-		insecureHttpConnectionManagerName,
-		WithXffNumTrustedHops())
+	hcmMutators := []HttpConnectionManagerMutator{WithXffNumTrustedHops()}
+	if enableCORS {
+		hcmMutators = append(hcmMutators, WithCORSFilter())
+	}
+	insecureHttpConnectionManager, err := NewHTTPConnectionManager(insecureHttpConnectionManagerName, insecureHttpConnectionManagerName, hcmMutators...)
 	if err != nil {
 		return dolphinv1.XDSResource{}, err
 	}
@@ -152,7 +153,7 @@ func NewHTTPListener(name string, dolphinSecretNamespace string, tls map[model.T
 		secureHttpConnectionManager, err := NewHTTPConnectionManager(
 			secureHttpConnectionManagerName,
 			secureHttpConnectionManagerName,
-			WithXffNumTrustedHops())
+			hcmMutators...)
 		if err != nil {
 			return dolphinv1.XDSResource{}, err
 		}
@@ -209,13 +210,17 @@ func NewHTTPListener(name string, dolphinSecretNamespace string, tls map[model.T
 // HTTP connection manager references the route configuration belonging to
 // that listener, rather than the shared Ingress "secure" route config.
 func NewGatewayHTTPListenerWithDefaults(name, routeConfigName, dolphinSecretNamespace string,
-	tls map[model.TLSSecret][]string, isTLS bool, alpn []string, ipv4Enabled, ipv6Enabled bool, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
+	tls map[model.TLSSecret][]string, isTLS bool, alpn []string, ipv4Enabled, ipv6Enabled, enableCORS bool, mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
 	fns := append(mutatorFunc, WithSocketOption(defaultTCPKeepAlive,
 		defaultTCPKeepAliveIdleTimeInSeconds, defaultTCPKeepAliveProbeIntervalInSeconds,
 		defaultTCPKeepAliveMaxFailures))
 	var chains []*envoy_config_listener.FilterChain
+	hcmMutators := []HttpConnectionManagerMutator{WithXffNumTrustedHops(), WithInternalAddressConfig(ipv4Enabled, ipv6Enabled)}
+	if enableCORS {
+		hcmMutators = append(hcmMutators, WithCORSFilter())
+	}
 	if !isTLS {
-		hcm, err := NewHTTPConnectionManager(name, routeConfigName, WithXffNumTrustedHops(), WithInternalAddressConfig(ipv4Enabled, ipv6Enabled))
+		hcm, err := NewHTTPConnectionManager(name, routeConfigName, hcmMutators...)
 		if err != nil {
 			return dolphinv1.XDSResource{}, err
 		}
@@ -231,7 +236,7 @@ func NewGatewayHTTPListenerWithDefaults(name, routeConfigName, dolphinSecretName
 		})
 		for _, secret := range secrets {
 			hcm, err := NewHTTPConnectionManager(name, routeConfigName,
-				WithXffNumTrustedHops(), WithInternalAddressConfig(ipv4Enabled, ipv6Enabled))
+				hcmMutators...)
 			if err != nil {
 				return dolphinv1.XDSResource{}, err
 			}
@@ -389,7 +394,7 @@ func newListenerWithDefaults(name string, dolphinSecretNamespace string, include
 	tlsSecretsToHostnames map[model.TLSSecret][]string,
 	ptBackendsToHostnames map[string]tlsPassthroughBackend,
 	enableIpv4 bool, enableIpv6 bool,
-	alpn []string,
+	alpn []string, enableCORS bool,
 	mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
 	fns := append(mutatorFunc,
 		WithSocketOption(
@@ -399,26 +404,26 @@ func newListenerWithDefaults(name string, dolphinSecretNamespace string, include
 			defaultTCPKeepAliveMaxFailures),
 	)
 
-	return newListener(name, dolphinSecretNamespace, includeHTTPFilterchain, tlsSecretsToHostnames, ptBackendsToHostnames, enableIpv4, enableIpv6, alpn, fns...)
+	return newListener(name, dolphinSecretNamespace, includeHTTPFilterchain, tlsSecretsToHostnames, ptBackendsToHostnames, enableIpv4, enableIpv6, alpn, enableCORS, fns...)
 }
 
 func newListener(name string, dolphinSecretNamespace string, includeHTTPFilterchain bool,
 	tlsSecretsToHostnames map[model.TLSSecret][]string,
 	tlsPassthroughBackendsMap map[string]tlsPassthroughBackend,
 	enableIpv4 bool, enableIpv6 bool,
-	alpn []string,
+	alpn []string, enableCORS bool,
 	mutatorFunc ...ListenerMutator) (dolphinv1.XDSResource, error) {
 	filterChains := []*envoy_config_listener.FilterChain{}
 
 	if includeHTTPFilterchain {
-		httpFilterChain, err := httpFilterChain(name, enableIpv4, enableIpv6)
+		httpFilterChain, err := httpFilterChain(name, enableIpv4, enableIpv6, enableCORS)
 		if err != nil {
 			return dolphinv1.XDSResource{}, err
 		}
 		filterChains = append(filterChains, httpFilterChain)
 	}
 
-	httpsFilterChains, err := httpsFilterChains(name, dolphinSecretNamespace, tlsSecretsToHostnames, enableIpv4, enableIpv6, alpn)
+	httpsFilterChains, err := httpsFilterChains(name, dolphinSecretNamespace, tlsSecretsToHostnames, enableIpv4, enableIpv6, alpn, enableCORS)
 	if err != nil {
 		return dolphinv1.XDSResource{}, fmt.Errorf("failed to create https filterchains: %w", err)
 	}
@@ -459,14 +464,13 @@ func newListener(name string, dolphinSecretNamespace string, includeHTTPFilterch
 	}, nil
 }
 
-func httpFilterChain(name string, enableIpv4 bool, enableIpv6 bool) (*envoy_config_listener.FilterChain, error) {
+func httpFilterChain(name string, enableIpv4 bool, enableIpv6, enableCORS bool) (*envoy_config_listener.FilterChain, error) {
 	insecureHttpConnectionManagerName := fmt.Sprintf("%s-insecure", name)
-	insecureHttpConnectionManager, err := NewHTTPConnectionManager(
-		insecureHttpConnectionManagerName,
-		insecureHttpConnectionManagerName,
-		WithXffNumTrustedHops(),
-		WithInternalAddressConfig(enableIpv4, enableIpv6),
-	)
+	mutators := []HttpConnectionManagerMutator{WithXffNumTrustedHops(), WithInternalAddressConfig(enableIpv4, enableIpv6)}
+	if enableCORS {
+		mutators = append(mutators, WithCORSFilter())
+	}
+	insecureHttpConnectionManager, err := NewHTTPConnectionManager(insecureHttpConnectionManagerName, insecureHttpConnectionManagerName, mutators...)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +489,7 @@ func httpFilterChain(name string, enableIpv4 bool, enableIpv6 bool) (*envoy_conf
 }
 
 func httpsFilterChains(name string, dolphinSecretNamespace string, tlsSecretsToHostnames map[model.TLSSecret][]string,
-	enableIpv4 bool, enableIpv6 bool, alpn []string) ([]*envoy_config_listener.FilterChain, error) {
+	enableIpv4 bool, enableIpv6 bool, alpn []string, enableCORS bool) ([]*envoy_config_listener.FilterChain, error) {
 	if len(tlsSecretsToHostnames) == 0 {
 		return nil, nil
 	}
@@ -499,8 +503,11 @@ func httpsFilterChains(name string, dolphinSecretNamespace string, tlsSecretsToH
 		hostNames := tlsSecretsToHostnames[secret]
 
 		secureHttpConnectionManagerName := fmt.Sprintf("%s-secure", name)
-		secureHttpConnectionManager, err := NewHTTPConnectionManager(secureHttpConnectionManagerName, secureHttpConnectionManagerName,
-			WithInternalAddressConfig(enableIpv4, enableIpv6))
+		mutators := []HttpConnectionManagerMutator{WithInternalAddressConfig(enableIpv4, enableIpv6)}
+		if enableCORS {
+			mutators = append(mutators, WithCORSFilter())
+		}
+		secureHttpConnectionManager, err := NewHTTPConnectionManager(secureHttpConnectionManagerName, secureHttpConnectionManagerName, mutators...)
 		if err != nil {
 			return nil, err
 		}

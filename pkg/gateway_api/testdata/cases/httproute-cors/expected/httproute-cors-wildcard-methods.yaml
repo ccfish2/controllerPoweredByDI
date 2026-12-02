@@ -1,0 +1,49 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: cors-wildcard-methods
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: same-namespace
+  rules:
+  - backendRefs:
+    - group: ""
+      kind: Service
+      name: infra-backend-v1
+      port: 8080
+      weight: 1
+    filters:
+    - cors:
+        allowMethods:
+        - '*'
+        allowOrigins:
+        - https://www.foo.com
+        maxAge: 5
+      type: CORS
+    matches:
+    - path:
+        type: PathPrefix
+        value: /cors-2
+status:
+  parents:
+  - conditions:
+    - lastTransitionTime: "2026-12-02T02:08:40Z"
+      message: Accepted HTTPRoute
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T02:08:40Z"
+      message: Service reference is valid
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    controllerName: io.dolphin/gateway-controller
+    parentRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: same-namespace

@@ -2,6 +2,7 @@ package translation
 
 import (
 	envoy_config_core "github.com/cilium/proxy/go/envoy/config/core/v3"
+	httpCorsv3 "github.com/cilium/proxy/go/envoy/extensions/filters/http/cors/v3"
 	grpcStatsv3 "github.com/cilium/proxy/go/envoy/extensions/filters/http/grpc_stats/v3"
 	grpcWebv3 "github.com/cilium/proxy/go/envoy/extensions/filters/http/grpc_web/v3"
 	httpRouterv3 "github.com/cilium/proxy/go/envoy/extensions/filters/http/router/v3"
@@ -78,6 +79,33 @@ func NewHTTPConnectionManager(name, routeName string, mutationFunc ...HttpConnec
 			Value:   connectionManagerBytes,
 		},
 	}, nil
+}
+
+func WithCORSFilter() HttpConnectionManagerMutator {
+	return func(connectionManager *httpConnectionManagerv3.HttpConnectionManager) *httpConnectionManagerv3.HttpConnectionManager {
+		for _, filter := range connectionManager.HttpFilters {
+			if filter.Name == "envoy.filters.http.cors" {
+				return connectionManager
+			}
+		}
+		cors := &httpConnectionManagerv3.HttpFilter{
+			Name: "envoy.filters.http.cors",
+			ConfigType: &httpConnectionManagerv3.HttpFilter_TypedConfig{
+				TypedConfig: toAny(&httpCorsv3.Cors{}),
+			},
+		}
+		index := len(connectionManager.HttpFilters)
+		for i, filter := range connectionManager.HttpFilters {
+			if filter.Name == "envoy.filters.http.router" {
+				index = i
+				break
+			}
+		}
+		connectionManager.HttpFilters = append(connectionManager.HttpFilters, &httpConnectionManagerv3.HttpFilter{})
+		copy(connectionManager.HttpFilters[index+1:], connectionManager.HttpFilters[index:len(connectionManager.HttpFilters)-1])
+		connectionManager.HttpFilters[index] = cors
+		return connectionManager
+	}
 }
 
 func WithXffNumTrustedHops() func(*httpConnectionManagerv3.HttpConnectionManager) *httpConnectionManagerv3.HttpConnectionManager {

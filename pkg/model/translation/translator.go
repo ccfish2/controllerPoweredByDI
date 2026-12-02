@@ -221,7 +221,7 @@ func (i *defaultTranslator) getListener(m *model.Model, alpn []string) []dolphin
 	}
 
 	l, _ := newListenerWithDefaults("listener", i.secretsNamespace, len(m.HTTP) > 0, tlsSecretsToHostnames(m.HTTP),
-		tlsPassthroughBackendsToHostnames(m.TLS), i.ipv4Enabled, i.ipv6Enabled, alpn, mutatorFuncs...)
+		tlsPassthroughBackendsToHostnames(m.TLS), i.ipv4Enabled, i.ipv6Enabled, alpn, m.IsCORSFilterConfigured(), mutatorFuncs...)
 	return []dolphinv1.XDSResource{l}
 }
 
@@ -291,7 +291,7 @@ func (i *defaultTranslator) getHTTPRouteListener(m *model.Model, alpn []string) 
 	if i.useProxyProtocol {
 		mutatorFuncs = append(mutatorFuncs, WithProxyProtocol())
 	}
-	l, _ := NewHTTPListenerWithDefaults("listener", i.secretsNamespace, tlsMap, alpn, mutatorFuncs...)
+	l, _ := NewHTTPListenerWithDefaults("listener", i.secretsNamespace, tlsMap, alpn, m.IsCORSFilterConfigured(), mutatorFuncs...)
 	return []dolphinv1.XDSResource{l}
 }
 
@@ -452,10 +452,11 @@ func (i *defaultTranslator) getGatewayHTTPListeners(m *model.Model) []dolphinv1.
 		// Gateway API per-port listeners use an empty internal-address config.
 		// They must not inherit the shared Ingress trusted-CIDR defaults.
 		resource, err := NewGatewayHTTPListenerWithDefaults(name, name, i.secretsNamespace,
-			tls, len(listener.TLS) > 0, alpn, false, false, mutators...)
+			tls, len(listener.TLS) > 0, alpn, false, false, listenerHasCORS(listener), mutators...)
 		if err == nil {
 			resources = append(resources, resource)
 		}
+
 	}
 
 	// TLSRoute passthrough listeners are not HTTP listeners. Preserve their
@@ -468,13 +469,22 @@ func (i *defaultTranslator) getGatewayHTTPListeners(m *model.Model) []dolphinv1.
 		}
 		if len(backends) > 0 {
 			resource, err := newListenerWithDefaults(gatewayListenerName(listener.Port), i.secretsNamespace,
-				false, nil, backends, i.ipv4Enabled, i.ipv6Enabled, nil, mutators...)
+				false, nil, backends, i.ipv4Enabled, i.ipv6Enabled, nil, false, mutators...)
 			if err == nil {
 				resources = append(resources, resource)
 			}
 		}
 	}
 	return resources
+}
+
+func listenerHasCORS(listener model.HTTPListener) bool {
+	for _, route := range listener.Routes {
+		if route.CORS != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (i *defaultTranslator) getGatewayHTTPRouteConfigurations(m *model.Model) []dolphinv1.XDSResource {

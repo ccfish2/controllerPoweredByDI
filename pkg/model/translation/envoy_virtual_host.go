@@ -11,9 +11,11 @@ import (
 	"github.com/ccfish2/controllerPoweredByDI/pkg/model"
 	envoy_config_core_v3 "github.com/cilium/proxy/go/envoy/config/core/v3"
 	envoy_config_route_v3 "github.com/cilium/proxy/go/envoy/config/route/v3"
+	envoy_cors_v3 "github.com/cilium/proxy/go/envoy/extensions/filters/http/cors/v3"
 	envoy_type_matcher_v3 "github.com/cilium/proxy/go/envoy/type/matcher/v3"
 	envoy_type_v3 "github.com/cilium/proxy/go/envoy/type/v3"
 
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -189,6 +191,7 @@ func envoyHTTPRoutes(httpRoutes []model.HTTPRoute, hostnames []string, hostNameS
 			RequestHeadersToRemove:  getHeadersToRemove(hRoutes[0].RequestHeaderFilter),
 			ResponseHeadersToAdd:    getHeadersToAdd(hRoutes[0].ResponseHeaderModifier),
 			ResponseHeadersToRemove: getHeadersToRemove(hRoutes[0].ResponseHeaderModifier),
+			TypedPerFilterConfig:    getCORSPerRouteConfig(hRoutes[0].CORS),
 		}
 
 		if hRoutes[0].RequestRedirect != nil {
@@ -583,6 +586,45 @@ func envoyHTTPRouteNoBackend(route model.HTTPRoute, hostnames []string, hostName
 					},
 				},
 			},
+		},
+		TypedPerFilterConfig: getCORSPerRouteConfig(route.CORS),
+	}
+}
+
+func getCORSPerRouteConfig(cors *model.HTTPCORSFilter) map[string]*anypb.Any {
+	if cors == nil {
+		return nil
+	}
+	origins := make([]*envoy_type_matcher_v3.StringMatcher, 0, len(cors.AllowOrigins))
+	for _, origin := range cors.AllowOrigins {
+		origins = append(origins, getCORSOriginMatcher(origin))
+	}
+	return map[string]*anypb.Any{
+		"envoy.filters.http.cors": toAny(&envoy_cors_v3.CorsPolicy{
+			AllowOriginStringMatch:       origins,
+			AllowCredentials:             wrapperspb.Bool(cors.AllowCredentials),
+			AllowMethods:                 strings.Join(cors.AllowMethods, ", "),
+			AllowHeaders:                 strings.Join(cors.AllowHeaders, ", "),
+			ExposeHeaders:                strings.Join(cors.ExposeHeaders, ", "),
+			MaxAge:                       fmt.Sprint(cors.MaxAge),
+			ForwardNotMatchingPreflights: wrapperspb.Bool(false),
+		}),
+	}
+}
+
+func getCORSOriginMatcher(origin string) *envoy_type_matcher_v3.StringMatcher {
+	if !strings.Contains(origin, "*") {
+		return &envoy_type_matcher_v3.StringMatcher{
+			MatchPattern: &envoy_type_matcher_v3.StringMatcher_Exact{Exact: origin},
+		}
+	}
+	regex := ".*"
+	if origin != "*" {
+		regex = strings.ReplaceAll(regexp.QuoteMeta(origin), regexp.QuoteMeta("*"), "[A-Za-z0-9.-]+")
+	}
+	return &envoy_type_matcher_v3.StringMatcher{
+		MatchPattern: &envoy_type_matcher_v3.StringMatcher_SafeRegex{
+			SafeRegex: &envoy_type_matcher_v3.RegexMatcher{Regex: "^" + regex + "$"},
 		},
 	}
 }

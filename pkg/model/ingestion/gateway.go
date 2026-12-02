@@ -755,9 +755,27 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 			var requestMirrors []*model.HttpRequestMirror
 			var requestRedirectFilter *model.HTTPRequestRedirectFilter
 			var rewriteFilter *model.HTTPURLRewriteFilter
+			var cors *model.HTTPCORSFilter
 
 			for _, f := range rule.Filters {
 				switch f.Type {
+				case gatewayv1.HTTPRouteFilterCORS:
+					allowCredentials := false
+					if f.CORS.AllowCredentials != nil {
+						allowCredentials = *f.CORS.AllowCredentials
+					}
+					maxAge := int32(5)
+					if f.CORS.MaxAge != 0 {
+						maxAge = f.CORS.MaxAge
+					}
+					cors = &model.HTTPCORSFilter{
+						AllowOrigins:     toStringSlice(f.CORS.AllowOrigins),
+						AllowCredentials: allowCredentials,
+						AllowMethods:     toStringSlice(f.CORS.AllowMethods),
+						AllowHeaders:     toStringSlice(f.CORS.AllowHeaders),
+						ExposeHeaders:    toStringSlice(f.CORS.ExposeHeaders),
+						MaxAge:           maxAge,
+					}
 				case gatewayv1.HTTPRouteFilterRequestHeaderModifier:
 					requestHeaderFilter = &model.HttpHeaderFilter{
 						HeadersToAdd:    toHTTPHeaders(f.RequestHeaderModifier.Add),
@@ -789,6 +807,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					RequestMirrors:         requestMirrors,
 					RequestRedirect:        requestRedirectFilter,
 					Rewrite:                rewriteFilter,
+					CORS:                   cors,
 				})
 			}
 
@@ -805,6 +824,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					RequestMirrors:         requestMirrors,
 					RequestRedirect:        requestRedirectFilter,
 					Rewrite:                rewriteFilter,
+					CORS:                   cors,
 				})
 			}
 		}
@@ -904,7 +924,7 @@ func toMapString[K, V ~string](in map[K]V) map[string]string {
 	return out
 }
 
-func toStringSlice(s []gatewayv1.Hostname) []string {
+func toStringSlice[T ~string](s []T) []string {
 	res := make([]string, 0, len(s))
 	for _, h := range s {
 		res = append(res, string(h))

@@ -129,8 +129,29 @@ type HTTPRoute struct {
 	Rewrite *HTTPURLRewriteFilter `json:"rewrite,omitempty"`
 
 	RequestMirrors []*HttpRequestMirror `json:"request_mirrors,omitempty"`
+	CORS           *HTTPCORSFilter      `json:"cors,omitempty"`
 	IsGRPC         bool                 `json:"is_grpc,omitempty"`
 	Timeout        Timeout              `json:"timeout,omitempty"`
+}
+
+type HTTPCORSFilter struct {
+	AllowOrigins     []string
+	AllowCredentials bool
+	AllowMethods     []string
+	AllowHeaders     []string
+	ExposeHeaders    []string
+	MaxAge           int32
+}
+
+func (m *Model) IsCORSFilterConfigured() bool {
+	for _, listener := range m.HTTP {
+		for _, route := range listener.Routes {
+			if route.CORS != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type Timeout struct {

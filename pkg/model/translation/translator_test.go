@@ -280,6 +280,33 @@ func TestSharedIngressTranslator_getListener(t *testing.T) {
 	require.Nil(t, downStreamTLS.CommonTlsContext.TlsCertificateSdsSecretConfigs[0].GetSdsConfig())
 }
 
+func TestSharedIngressTranslator_getListenerWithCORS(t *testing.T) {
+	translator := &defaultTranslator{}
+	resources := translator.getHTTPRouteListener(&model.Model{
+		HTTP: []model.HTTPListener{{
+			Routes: []model.HTTPRoute{{CORS: &model.HTTPCORSFilter{AllowOrigins: []string{"*"}}}},
+		}},
+	}, nil)
+	require.Len(t, resources, 1)
+
+	listener := &envoy_config_listener.Listener{}
+	require.NoError(t, proto.Unmarshal(resources[0].GetValue(), listener))
+	hcm := &envoy_http_connection_manager_v3.HttpConnectionManager{}
+	typed := listener.FilterChains[0].Filters[0].ConfigType.(*envoy_config_listener.Filter_TypedConfig)
+	require.NoError(t, proto.Unmarshal(typed.TypedConfig.Value, hcm))
+
+	names := make([]string, 0, len(hcm.HttpFilters))
+	for _, filter := range hcm.HttpFilters {
+		names = append(names, filter.Name)
+	}
+	require.Equal(t, []string{
+		"envoy.filters.http.grpc_web",
+		"envoy.filters.http.grpc_stats",
+		"envoy.filters.http.cors",
+		"envoy.filters.http.router",
+	}, names)
+}
+
 func TestSharedIngressTranslator_getClusters(t *testing.T) {
 	type args struct {
 		m *model.Model
