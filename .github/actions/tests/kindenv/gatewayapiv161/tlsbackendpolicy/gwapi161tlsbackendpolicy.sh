@@ -114,6 +114,8 @@ fi
 echo "binary mkcert exist"
 ls -l mkcert
 ./mkcert $DOMAIN
+CAROOT="$(./mkcert -CAROOT)"
+test -s "${CAROOT}/rootCA.pem"
  
 # --- Push cert material into cilium-secrets so Cilium's SDS watcher (envoy-secrets-namespace) picks it up ---
 kubectl create namespace cilium-secrets --dry-run=client -o yaml | kubectl apply -f -
@@ -122,11 +124,17 @@ kubectl -n cilium-secrets delete secret example-cert --ignore-not-found
 kubectl -n cilium-secrets create secret tls example-cert \
   --cert=$CERT_FILE \
   --key=$KEY_FILE
+kubectl -n cilium-secrets delete secret example-ca --ignore-not-found
+kubectl -n cilium-secrets create secret generic example-ca \
+  --from-file=ca.crt="${CAROOT}/rootCA.pem"
 # for netshoot pod
 kubectl -n dolphin delete secret example-cert --ignore-not-found
 kubectl -n dolphin create secret tls example-cert \
   --cert=$CERT_FILE \
   --key=$KEY_FILE
+kubectl -n dolphin create configmap example-ca \
+  --from-file=ca.crt="${CAROOT}/rootCA.pem" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
 # going back to parent folder
 cd ..

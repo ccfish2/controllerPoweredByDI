@@ -143,7 +143,7 @@ func (h *SecretSyncHandler) EnqueueBackendTLSPolicyConfigMaps() handler.EventHan
 		}
 
 		for _, certRef := range btlsp.Spec.Validation.CACertificateRefs {
-			if IsConfigMap(certRef) {
+			if !IsConfigMap(certRef) {
 				continue
 			}
 			cfg := types.NamespacedName{

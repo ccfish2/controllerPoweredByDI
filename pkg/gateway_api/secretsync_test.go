@@ -94,3 +94,32 @@ func TestSecretSyncHandlerEnqueueListenerSetTLSSecretsIncludingCrossNamespaceRef
 		{Namespace: "cross-secret-ns", Name: "cross-ns-secret"},
 	}, got)
 }
+
+func TestSecretSyncHandlerEnqueuesBackendTLSPolicyConfigMaps(t *testing.T) {
+	policy := &gatewayv1.BackendTLSPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "policy", Namespace: "backend"},
+		Spec: gatewayv1.BackendTLSPolicySpec{
+			Validation: gatewayv1.BackendTLSPolicyValidation{
+				CACertificateRefs: []gatewayv1.LocalObjectReference{
+					{Group: "", Kind: "ConfigMap", Name: "ca"},
+					{Group: "invalid.io", Kind: "InvalidKind", Name: "ignored"},
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme.TestScheme(helpers.AllOptionalKinds)).
+		Build()
+	handler := NewSecretSyncHandler(fakeClient, slog.New(slog.Default().Handler()), testGatewayControllerName)
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer queue.ShutDown()
+
+	handler.EnqueueBackendTLSPolicyConfigMaps().Create(t.Context(), event.TypedCreateEvent[client.Object]{Object: policy}, queue)
+
+	require.Equal(t, 1, queue.Len())
+	item, shutdown := queue.Get()
+	require.False(t, shutdown)
+	require.Equal(t, types.NamespacedName{Namespace: "backend", Name: "ca"}, item.NamespacedName)
+	queue.Done(item)
+}
