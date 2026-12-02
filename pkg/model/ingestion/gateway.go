@@ -683,6 +683,9 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 			if ref.SectionName != nil && string(*ref.SectionName) != string(listener.Name) {
 				continue
 			}
+			if ref.Port != nil && *ref.Port != listener.Port {
+				continue
+			}
 			if len(listenerSource) == 0 || listenerSource[0].Kind == "Gateway" {
 				isListener = helpers.IsGateway(ref) || (ref.Kind == nil && ref.Group == nil)
 			} else if helpers.IsListenerSet(ref) {
@@ -830,6 +833,7 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 					PathMatch:              toPathMatch(match),
 					HeadersMatch:           toHeaderMatch(match),
 					QueryParamsMatch:       toQueryMatch(match),
+					Method:                 toHTTPMethod(match.Method),
 					Hostnames:              matchedHosts,
 					Backends:               bes,
 					DirectResponse:         dr,
@@ -944,6 +948,13 @@ func toStringSlice[T ~string](s []T) []string {
 		res = append(res, string(h))
 	}
 	return res
+}
+
+func toHTTPMethod(method *gatewayv1.HTTPMethod) *string {
+	if method == nil {
+		return nil
+	}
+	return model.AddressOf(string(*method))
 }
 
 func toPathMatch(match gatewayv1.HTTPRouteMatch) model.StringMatch {
