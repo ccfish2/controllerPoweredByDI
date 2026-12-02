@@ -1340,7 +1340,7 @@ func (r *gatewayReconciler) ensureCiliumEnvoyConfig(ctx context.Context, desired
 		for _, service := range desired.Spec.Services {
 			ports := make([]any, 0, len(service.Ports))
 			for _, port := range service.Ports {
-				ports = append(ports, port)
+				ports = append(ports, int64(port))
 			}
 			encodedService := map[string]any{
 				"name":      service.Name,

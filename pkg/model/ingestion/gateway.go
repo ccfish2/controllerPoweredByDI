@@ -358,7 +358,8 @@ func toGRPCRoutes(listener gatewayv1beta1.Listener, input []gatewayv1.GRPCRoute,
 			matchedHosts = nil
 		}
 
-		for _, rule := range r.Spec.Rules {
+		for ruleIndex, rule := range r.Spec.Rules {
+			routeSource := fmt.Sprintf("%s/%s", r.Namespace, r.Name)
 			bes := make([]model.Backend, 0, len(rule.BackendRefs))
 
 			for _, be := range rule.BackendRefs {
@@ -411,6 +412,9 @@ func toGRPCRoutes(listener gatewayv1beta1.Listener, input []gatewayv1.GRPCRoute,
 
 			if len(rule.Matches) == 0 {
 				grpcRoutes = append(grpcRoutes, model.HTTPRoute{
+					Name:                   r.Name,
+					Source:                 routeSource,
+					SourceRule:             ruleIndex,
 					IsGRPC:                 true,
 					Hostnames:              matchedHosts,
 					Backends:               bes,
@@ -425,6 +429,9 @@ func toGRPCRoutes(listener gatewayv1beta1.Listener, input []gatewayv1.GRPCRoute,
 
 			for _, match := range rule.Matches {
 				grpcRoutes = append(grpcRoutes, model.HTTPRoute{
+					Name:                   r.Name,
+					Source:                 routeSource,
+					SourceRule:             ruleIndex,
 					PathMatch:              toGRPCPathMatch(match),
 					HeadersMatch:           toGRPCHeaderMatch(match),
 					IsGRPC:                 true,
@@ -697,7 +704,8 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 			matchedHosts = nil
 		}
 
-		for _, rule := range r.Spec.Rules {
+		for ruleIndex, rule := range r.Spec.Rules {
+			routeSource := fmt.Sprintf("%s/%s", r.Namespace, r.Name)
 			var bakendHttpFilter []*model.BackendHttpFilter
 			bes := make([]model.Backend, 0, len(rule.BackendRefs))
 
@@ -799,6 +807,9 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 
 			if len(rule.Matches) == 0 {
 				httpRoutes = append(httpRoutes, model.HTTPRoute{
+					Name:                   r.Name,
+					Source:                 routeSource,
+					SourceRule:             ruleIndex,
 					Hostnames:              matchedHosts,
 					Backends:               bes,
 					DirectResponse:         dr,
@@ -813,6 +824,9 @@ func toHTTPRoutes(listener gatewayv1.Listener, input []gatewayv1.HTTPRoute, serv
 
 			for _, match := range rule.Matches {
 				httpRoutes = append(httpRoutes, model.HTTPRoute{
+					Name:                   r.Name,
+					Source:                 routeSource,
+					SourceRule:             ruleIndex,
 					PathMatch:              toPathMatch(match),
 					HeadersMatch:           toHeaderMatch(match),
 					QueryParamsMatch:       toQueryMatch(match),

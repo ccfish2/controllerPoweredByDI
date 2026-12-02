@@ -159,59 +159,97 @@ func envoyHTTPSRoutes(httpRoutes []model.HTTPRoute, hostnames []string, hostName
 }
 
 func envoyHTTPRoutes(httpRoutes []model.HTTPRoute, hostnames []string, hostNameSuffixMatch bool, listenerPort uint32) []*envoy_config_route_v3.Route {
-	matchBackendMap := make(map[string][]model.HTTPRoute)
-	for _, r := range httpRoutes {
-		matchBackendMap[r.GetMatchKey()] = append(matchBackendMap[r.GetMatchKey()], r)
+	routesByMatch := make(map[string][]model.HTTPRoute)
+	matchOrder := make([]string, 0, len(httpRoutes))
+	for _, route := range httpRoutes {
+		key := route.GetMatchKey()
+		if _, exists := routesByMatch[key]; !exists {
+			matchOrder = append(matchOrder, key)
+		}
+		routesByMatch[key] = append(routesByMatch[key], route)
 	}
 
-	routes := make([]*envoy_config_route_v3.Route, 0, len(matchBackendMap))
-	for _, r := range httpRoutes {
-		hRoutes, exists := matchBackendMap[r.GetMatchKey()]
-		if !exists {
-			continue
-		}
-		var backends []model.Backend
-		for _, r := range hRoutes {
-			backends = append(backends, r.Backends...)
-		}
-
-		if len(backends) == 0 && hRoutes[0].RequestRedirect == nil {
-			routes = append(routes, envoyHTTPRouteNoBackend(hRoutes[0], hostnames, hostNameSuffixMatch))
-			continue
-		}
-
-		route := envoy_config_route_v3.Route{
-			Match: getRouteMatch(hostnames,
-				hostNameSuffixMatch,
-				hRoutes[0].PathMatch,
-				hRoutes[0].HeadersMatch,
-				hRoutes[0].QueryParamsMatch,
-				hRoutes[0].Method),
-			RequestHeadersToAdd:     getHeadersToAdd(hRoutes[0].RequestHeaderFilter),
-			RequestHeadersToRemove:  getHeadersToRemove(hRoutes[0].RequestHeaderFilter),
-			ResponseHeadersToAdd:    getHeadersToAdd(hRoutes[0].ResponseHeaderModifier),
-			ResponseHeadersToRemove: getHeadersToRemove(hRoutes[0].ResponseHeaderModifier),
-			TypedPerFilterConfig:    getCORSPerRouteConfig(hRoutes[0].CORS),
+	routes := make([]*envoy_config_route_v3.Route, 0, len(httpRoutes))
+	for _, key := range matchOrder {
+		group := routesByMatch[key]
+		uniqueGroup := make([]model.HTTPRoute, 0, len(group))
+		seenRules := make(map[string]struct{}, len(group))
+		for _, route := range group {
+			if route.Source == "" {
+				uniqueGroup = append(uniqueGroup, route)
+				continue
+			}
+			ruleID := fmt.Sprintf("%s:%d", route.Source, route.SourceRule)
+			if _, exists := seenRules[ruleID]; exists {
+				continue
+			}
+			seenRules[ruleID] = struct{}{}
+			uniqueGroup = append(uniqueGroup, route)
 		}
 
-		if hRoutes[0].RequestRedirect != nil {
-			route.Action = getRouteRedirect(hRoutes[0].RequestRedirect, listenerPort)
-		} else {
-			route.Action = getRouteAction(&r, backends, r.BackendHttpFilters, r.Rewrite, r.RequestMirrors)
-		}
-		// If there is only one backend, we can add the header filter to the route
-		if len(backends) == 1 {
-			for _, fn := range hRoutes[0].BackendHttpFilters {
-				route.RequestHeadersToAdd = append(route.RequestHeadersToAdd, getHeadersToAdd(fn.RequestHeaderFilter)...)
-				route.RequestHeadersToRemove = append(route.RequestHeadersToRemove, getHeadersToRemove(fn.RequestHeaderFilter)...)
-				route.ResponseHeadersToAdd = append(route.ResponseHeadersToAdd, getHeadersToAdd(fn.ResponseHeaderModifier)...)
-				route.ResponseHeadersToRemove = append(route.ResponseHeadersToRemove, getHeadersToRemove(fn.ResponseHeaderModifier)...)
+		sourceRules := make(map[string]int, len(uniqueGroup))
+		hasMultipleRulesFromSameRoute := false
+		for _, route := range uniqueGroup {
+			if route.Source == "" {
+				continue
+			}
+			sourceRules[route.Source]++
+			if sourceRules[route.Source] > 1 {
+				hasMultipleRulesFromSameRoute = true
 			}
 		}
-		routes = append(routes, &route)
-		delete(matchBackendMap, r.GetMatchKey())
+
+		if hasMultipleRulesFromSameRoute {
+			for _, route := range uniqueGroup {
+				routes = append(routes, buildEnvoyHTTPRoute(route, route.Backends, hostnames, hostNameSuffixMatch, listenerPort))
+			}
+			continue
+		}
+
+		first := uniqueGroup[0]
+		backends := make([]model.Backend, 0, len(uniqueGroup))
+		for _, route := range uniqueGroup {
+			backends = append(backends, route.Backends...)
+		}
+		routes = append(routes, buildEnvoyHTTPRoute(first, backends, hostnames, hostNameSuffixMatch, listenerPort))
 	}
 	return routes
+}
+
+func buildEnvoyHTTPRoute(route model.HTTPRoute, backends []model.Backend, hostnames []string, hostNameSuffixMatch bool, listenerPort uint32) *envoy_config_route_v3.Route {
+	if len(backends) == 0 && route.RequestRedirect == nil {
+		return envoyHTTPRouteNoBackend(route, hostnames, hostNameSuffixMatch)
+	}
+
+	envoyRoute := envoy_config_route_v3.Route{
+		Match: getRouteMatch(hostnames,
+			hostNameSuffixMatch,
+			route.PathMatch,
+			route.HeadersMatch,
+			route.QueryParamsMatch,
+			route.Method),
+		RequestHeadersToAdd:     getHeadersToAdd(route.RequestHeaderFilter),
+		RequestHeadersToRemove:  getHeadersToRemove(route.RequestHeaderFilter),
+		ResponseHeadersToAdd:    getHeadersToAdd(route.ResponseHeaderModifier),
+		ResponseHeadersToRemove: getHeadersToRemove(route.ResponseHeaderModifier),
+		TypedPerFilterConfig:    getCORSPerRouteConfig(route.CORS),
+	}
+
+	if route.RequestRedirect != nil {
+		envoyRoute.Action = getRouteRedirect(route.RequestRedirect, listenerPort)
+	} else {
+		envoyRoute.Action = getRouteAction(&route, backends, route.BackendHttpFilters, route.Rewrite, route.RequestMirrors)
+	}
+	// If there is only one backend, we can add the header filter to the route
+	if len(backends) == 1 {
+		for _, fn := range route.BackendHttpFilters {
+			envoyRoute.RequestHeadersToAdd = append(envoyRoute.RequestHeadersToAdd, getHeadersToAdd(fn.RequestHeaderFilter)...)
+			envoyRoute.RequestHeadersToRemove = append(envoyRoute.RequestHeadersToRemove, getHeadersToRemove(fn.RequestHeaderFilter)...)
+			envoyRoute.ResponseHeadersToAdd = append(envoyRoute.ResponseHeadersToAdd, getHeadersToAdd(fn.ResponseHeaderModifier)...)
+			envoyRoute.ResponseHeadersToRemove = append(envoyRoute.ResponseHeadersToRemove, getHeadersToRemove(fn.ResponseHeaderModifier)...)
+		}
+	}
+	return &envoyRoute
 }
 
 type routeActionMutation func(*envoy_config_route_v3.Route_Route) *envoy_config_route_v3.Route_Route
@@ -472,6 +510,10 @@ func getRouteMatch(hostnames []string, hostNameSuffixMatch bool, pathMatch model
 }
 
 func getQueryMatchers(query []model.KeyValueMatch) []*envoy_config_route_v3.QueryParameterMatcher {
+	query = append([]model.KeyValueMatch(nil), query...)
+	sort.Slice(query, func(i, j int) bool {
+		return query[i].String() < query[j].String()
+	})
 	res := make([]*envoy_config_route_v3.QueryParameterMatcher, 0, len(query))
 	for _, q := range query {
 		res = append(res, &envoy_config_route_v3.QueryParameterMatcher{
@@ -493,6 +535,10 @@ func getMatchingHeaderRegex(host string) string {
 
 func getHeaderMatchers(hostnames []string, hostNameSuffixMatch bool, headers []model.KeyValueMatch, method *string) []*envoy_config_route_v3.HeaderMatcher {
 	var result []*envoy_config_route_v3.HeaderMatcher
+	headers = append([]model.KeyValueMatch(nil), headers...)
+	sort.Slice(headers, func(i, j int) bool {
+		return headers[i].String() < headers[j].String()
+	})
 
 	if !hostNameSuffixMatch {
 		for _, host := range hostnames {

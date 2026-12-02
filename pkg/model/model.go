@@ -111,6 +111,8 @@ type DirectResponse struct {
 
 type HTTPRoute struct {
 	Name               string               `json:"name,omitempty"`
+	Source             string               `json:"-"`
+	SourceRule         int                  `json:"-"`
 	Hostnames          []string             `json:"hostnames,omitempty"`
 	PathMatch          StringMatch          `json:"path_match,omitempty"`
 	HeadersMatch       []KeyValueMatch      `json:"headers_match,omitempty"`

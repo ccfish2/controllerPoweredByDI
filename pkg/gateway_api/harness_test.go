@@ -27,6 +27,8 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -71,6 +73,9 @@ type caseConfig struct {
 	InstalledCRDs []string `json:"installedCRDs,omitempty"`
 	// Extra text replacements applied to the expected files before comparing.
 	ExpectedRewrites map[string]string `json:"expectedRewrites,omitempty"`
+	// Use a fake controller-runtime client to exercise objects rejected by
+	// current CRD admission (defense-in-depth validator coverage).
+	UseFakeClient bool `json:"useFakeClient,omitempty"`
 }
 
 type testCase struct {
@@ -884,6 +889,23 @@ func toAnyMap(m map[string]string) map[string]any {
 // ---------------------------------------------------------------------------
 
 func runCase(ctx context.Context, tc testCase) {
+	previousClient := caseClient
+	if tc.Config.UseFakeClient {
+		caseClient = fake.NewClientBuilder().
+			WithScheme(caseScheme).
+			WithStatusSubresource(
+				&corev1.Service{},
+				&gatewayv1.Gateway{},
+				&gatewayv1.HTTPRoute{},
+				&gatewayv1.GRPCRoute{},
+				&gatewayv1.TLSRoute{},
+				&gatewayv1.BackendTLSPolicy{},
+				&gatewayv1.ListenerSet{},
+			).
+			Build()
+		DeferCleanup(func() { caseClient = previousClient })
+	}
+
 	By("loading common + input yaml")
 	common := readYAMLDir(commonDir)
 	input := readYAMLDir(filepath.Join(tc.Dir, "input"))
