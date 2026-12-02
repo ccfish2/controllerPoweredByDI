@@ -1,0 +1,22 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: invalid-parentref-gamma-only
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+  - group: ""
+    kind: Service
+    name: same-namespace
+    namespace: gateway-conformance-infra
+  rules:
+  - backendRefs:
+    - group: ""
+      kind: Service
+      name: infra-backend-v1
+      port: 8080
+      weight: 1
+    matches:
+    - path:
+        type: PathPrefix
+        value: /gamma-only

@@ -1,0 +1,42 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: invalid-cross-namespace-backend-ref
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: same-namespace
+  rules:
+  - backendRefs:
+    - group: ""
+      kind: Service
+      name: web-backend
+      namespace: gateway-conformance-web-backend
+      port: 8080
+      weight: 1
+    matches:
+    - path:
+        type: PathPrefix
+        value: /
+status:
+  parents:
+  - conditions:
+    - lastTransitionTime: "2026-12-02T17:45:42Z"
+      message: Accepted HTTPRoute
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T17:45:42Z"
+      message: Cross namespace references are not allowed
+      observedGeneration: 1
+      reason: RefNotPermitted
+      status: "False"
+      type: ResolvedRefs
+    controllerName: io.dolphin/gateway-controller
+    parentRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: same-namespace

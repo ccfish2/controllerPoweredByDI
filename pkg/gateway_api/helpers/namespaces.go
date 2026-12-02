@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	mcsapicontrollers "sigs.k8s.io/mcs-api/controllers"
@@ -108,7 +109,11 @@ func GetBackendServiceName(k8sclient client.Client, namespace string, backendObj
 // and it is expected that it is registered only if the ServiceImport
 // CRD has been installed prior to the client setup.
 func HasServiceImportSupport(scheme *runtime.Scheme) bool {
-	return scheme.IsGroupRegistered(mcsapiv1alpha1.GroupVersion.Group)
+	return scheme.Recognizes(schema.GroupVersionKind{
+		Group:   mcsapiv1alpha1.GroupVersion.Group,
+		Version: mcsapiv1alpha1.GroupVersion.Version,
+		Kind:    kindServiceImport,
+	})
 }
 
 func GetServiceName(svcImport *mcsapiv1alpha1.ServiceImport) (string, error) {
