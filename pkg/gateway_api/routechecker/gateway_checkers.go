@@ -152,7 +152,7 @@ func CheckGWMatchingSection(in Input, parentRef gatewayv1.ParentReference) (bool
 }
 
 func CheckGatewayRouteKindAllowed(input Input, parentRef gatewayv1.ParentReference) (bool, error) {
-	gw, err := input.GetGateway(parentRef)
+	owner, err := input.GetListenerOwner(parentRef)
 	if err != nil {
 		input.SetParentCondition(parentRef, metav1.Condition{
 			Type:    "Accepted",
@@ -165,7 +165,7 @@ func CheckGatewayRouteKindAllowed(input Input, parentRef gatewayv1.ParentReferen
 	}
 
 	matchedListener := false
-	for _, listener := range gw.Spec.Listeners {
+	for _, listener := range owner.GetListeners() {
 		if parentRef.SectionName != nil && listener.Name != *parentRef.SectionName {
 			continue
 		}
@@ -208,7 +208,7 @@ func CheckGatewayRouteKindAllowed(input Input, parentRef gatewayv1.ParentReferen
 }
 
 func CheckGatewayMatchingPorts(input Input, parentRef gatewayv1.ParentReference) (bool, error) {
-	gw, err := input.GetGateway(parentRef)
+	owner, err := input.GetListenerOwner(parentRef)
 	if err != nil {
 		input.SetParentCondition(parentRef, metav1.Condition{
 			Type:    "Accepted",
@@ -221,7 +221,7 @@ func CheckGatewayMatchingPorts(input Input, parentRef gatewayv1.ParentReference)
 	}
 
 	if parentRef.Port != nil {
-		for _, listener := range gw.Spec.Listeners {
+		for _, listener := range owner.GetListeners() {
 			if listener.Port == *parentRef.Port {
 				return true, nil
 			}
@@ -240,7 +240,7 @@ func CheckGatewayMatchingPorts(input Input, parentRef gatewayv1.ParentReference)
 }
 
 func CheckGatewayMatchingHostnames(input Input, parentRef gatewayv1.ParentReference) (bool, error) {
-	gw, err := input.GetGateway(parentRef)
+	owner, err := input.GetListenerOwner(parentRef)
 	if err != nil {
 		input.SetParentCondition(parentRef, metav1.Condition{
 			Type:    "Accepted",
@@ -252,7 +252,14 @@ func CheckGatewayMatchingHostnames(input Input, parentRef gatewayv1.ParentRefere
 		return false, nil
 	}
 
-	if len(computeHosts(gw, input.GetHostnames())) == 0 {
+	hasHostMatch := false
+	for _, listener := range owner.GetListeners() {
+		if len(computeHostsForListener(&listener, input.GetHostnames())) > 0 {
+			hasHostMatch = true
+			break
+		}
+	}
+	if !hasHostMatch {
 
 		input.SetParentCondition(parentRef, metav1.Condition{
 			Type:    string(gatewayv1.RouteConditionAccepted),
@@ -268,7 +275,7 @@ func CheckGatewayMatchingHostnames(input Input, parentRef gatewayv1.ParentRefere
 }
 
 func CheckGatewayMatchingSection(input Input, parentRef gatewayv1.ParentReference) (bool, error) {
-	gw, err := input.GetGateway(parentRef)
+	owner, err := input.GetListenerOwner(parentRef)
 	if err != nil {
 		input.SetParentCondition(parentRef, metav1.Condition{
 			Type:    "Accepted",
@@ -282,7 +289,7 @@ func CheckGatewayMatchingSection(input Input, parentRef gatewayv1.ParentReferenc
 
 	if parentRef.SectionName != nil {
 		found := false
-		for _, listener := range gw.Spec.Listeners {
+		for _, listener := range owner.GetListeners() {
 			if listener.Name == *parentRef.SectionName {
 				found = true
 				break
@@ -304,7 +311,7 @@ func CheckGatewayMatchingSection(input Input, parentRef gatewayv1.ParentReferenc
 }
 
 func CheckGatewayAllowedForNamespace(input Input, parentRef gatewayv1.ParentReference) (bool, error) {
-	gw, err := input.GetGateway(parentRef)
+	owner, err := input.GetListenerOwner(parentRef)
 	if err != nil {
 		input.SetParentCondition(parentRef, metav1.Condition{
 			Type:    "Accepted",
@@ -316,8 +323,8 @@ func CheckGatewayAllowedForNamespace(input Input, parentRef gatewayv1.ParentRefe
 		return false, nil
 	}
 
-	hasNamespaceRestriction := false
-	for _, listener := range gw.Spec.Listeners {
+	matchedListener := false
+	for _, listener := range owner.GetListeners() {
 		if parentRef.SectionName != nil && listener.Name != *parentRef.SectionName {
 			continue
 		}
@@ -330,16 +337,19 @@ func CheckGatewayAllowedForNamespace(input Input, parentRef gatewayv1.ParentRefe
 			continue
 		}
 
+		matchedListener = true
 		if listener.AllowedRoutes == nil || listener.AllowedRoutes.Namespaces == nil {
+			if input.GetNamespace() == owner.GetNamespace() {
+				return true, nil
+			}
 			continue
 		}
 
-		hasNamespaceRestriction = true
 		switch *listener.AllowedRoutes.Namespaces.From {
 		case gatewayv1.NamespacesFromAll:
 			return true, nil
 		case gatewayv1.NamespacesFromSame:
-			if input.GetNamespace() == gw.GetNamespace() {
+			if input.GetNamespace() == owner.GetNamespace() {
 				return true, nil
 			}
 		case gatewayv1.NamespacesFromSelector:
@@ -367,15 +377,16 @@ func CheckGatewayAllowedForNamespace(input Input, parentRef gatewayv1.ParentRefe
 			return true, nil
 		}
 	}
-	if hasNamespaceRestriction {
+	if matchedListener {
 		input.SetParentCondition(parentRef, metav1.Condition{
 			Type:    "Accepted",
 			Status:  metav1.ConditionFalse,
 			Reason:  string(gatewayv1.RouteReasonNotAllowedByListeners),
 			Message: input.GetGVK().Kind + " is not allowed to attach to this Gateway due to namespace restrictions",
 		})
+		return false, nil
 	}
-	return false, nil
+	return true, nil
 }
 
 func CheckGatewayMatchingProtocol(input Input, parentRef gatewayv1.ParentReference) (bool, error) {

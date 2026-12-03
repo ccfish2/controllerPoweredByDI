@@ -173,7 +173,7 @@ func (g *GRPCRouteInput) mergeStatusConditions(parentRef gatewayv1.ParentReferen
 }
 
 func (g *GRPCRouteInput) GetListenerOwner(parent gatewayv1.ParentReference) (routechecker.ListenerOwner, error) {
-	return nil, nil
+	return routechecker.ResolveListenerOwner(g.Ctx, g.Client, parent, g.GetNamespace())
 }
 
 func newGRPCRouteReconciler(mgr ctrl.Manager) *grpcrouteReconciler {

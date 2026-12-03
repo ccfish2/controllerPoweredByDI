@@ -143,9 +143,9 @@ func (t *TLSRouteInput) Log() *logrus.Entry {
 }
 
 func (g *TLSRouteInput) GetListenerOwner(parent gatewayv1.ParentReference) (ListenerOwner, error) {
-	return nil, nil
+	return ResolveListenerOwner(g.Ctx, g.Client, parent, g.GetNamespace())
 }
 
 func (g *TLSRouteInput) GetValidProtocols() []gatewayv1.ProtocolType {
-	return nil
+	return []gatewayv1.ProtocolType{gatewayv1.TLSProtocolType}
 }

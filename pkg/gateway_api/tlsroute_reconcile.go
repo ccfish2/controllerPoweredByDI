@@ -76,6 +76,7 @@ func (t *tlsrouteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 		// run the actual validators
 		for _, fn := range []routechecker.CheckGatewayFunc{
+			routechecker.CheckGatewayMatchingProtocol,
 			routechecker.CheckGatewayAllowedForNamespace,
 			routechecker.CheckGatewayRouteKindAllowed,
 			routechecker.CheckGatewayMatchingPorts,

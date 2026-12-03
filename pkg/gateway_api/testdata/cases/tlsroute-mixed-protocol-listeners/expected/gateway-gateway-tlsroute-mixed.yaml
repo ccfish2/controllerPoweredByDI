@@ -1,0 +1,137 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway-tlsroute-mixed
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: dolphin
+  listeners:
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: http
+    port: 80
+    protocol: HTTP
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: https
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - group: ""
+        kind: Secret
+        name: tls-checks-certificate
+      mode: Terminate
+  - allowedRoutes:
+      namespaces:
+        from: Same
+    name: tls
+    port: 443
+    protocol: TLS
+    tls:
+      mode: Passthrough
+status:
+  addresses:
+  - type: IPAddress
+    value: 172.18.255.200
+  conditions:
+  - lastTransitionTime: "2026-12-03T00:37:38Z"
+    message: Gateway successfully scheduled
+    observedGeneration: 1
+    reason: Accepted
+    status: "True"
+    type: Accepted
+  - lastTransitionTime: "2026-12-03T00:37:38Z"
+    message: Gateway Programmed
+    observedGeneration: 1
+    reason: Programmed
+    status: "True"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 1
+    conditions:
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: Listener Accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: Listener Programmed
+      observedGeneration: 1
+      reason: Programmed
+      status: "True"
+      type: Programmed
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: Resolved Refs
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    name: http
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute
+  - attachedRoutes: 1
+    conditions:
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: 'Listener not valid. Listener conflicts with listener "tls": same port
+        443 has overlapping HTTPS and TLS passthrough hostnames.'
+      observedGeneration: 1
+      reason: Invalid
+      status: "False"
+      type: Accepted
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: 'Listener conflicts with listener "tls": same port 443 has overlapping
+        HTTPS and TLS passthrough hostnames.'
+      observedGeneration: 1
+      reason: ProtocolConflict
+      status: "True"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: Listener configuration not programmed yet
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: Invalid CertificateRef
+      reason: InvalidCertificateRef
+      status: "False"
+      type: ResolvedRefs
+    name: https
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute
+  - attachedRoutes: 1
+    conditions:
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: 'Listener not valid. Listener conflicts with listener "https": same
+        port 443 has overlapping HTTPS and TLS passthrough hostnames.'
+      observedGeneration: 1
+      reason: Invalid
+      status: "False"
+      type: Accepted
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: 'Listener conflicts with listener "https": same port 443 has overlapping
+        HTTPS and TLS passthrough hostnames.'
+      observedGeneration: 1
+      reason: ProtocolConflict
+      status: "True"
+      type: Conflicted
+    - lastTransitionTime: "2026-12-03T00:37:38Z"
+      message: Listener configuration not programmed yet
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    name: tls
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: TLSRoute

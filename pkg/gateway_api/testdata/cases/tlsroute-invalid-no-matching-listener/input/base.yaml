@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata: {name: dolphin-gateway-gateway-tlsroute-tls-passthrough-only, namespace: gateway-conformance-infra}
+spec: {type: LoadBalancer}
+status: {loadBalancer: {ingress: [{ip: 172.18.255.200, ipMode: VIP}]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dolphin-gateway-gateway-tlsroute-http-only, namespace: gateway-conformance-infra}
+spec: {type: LoadBalancer}
+status: {loadBalancer: {ingress: [{ip: 172.18.255.200, ipMode: VIP}]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dolphin-gateway-gateway-tlsroute-https-only, namespace: gateway-conformance-infra}
+spec: {type: LoadBalancer}
+status: {loadBalancer: {ingress: [{ip: 172.18.255.200, ipMode: VIP}]}}
