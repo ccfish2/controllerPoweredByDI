@@ -7,6 +7,9 @@ This is modern application leverage modern development pattern, multiple control
 Operator 
 RestAPI Handler Port: 9233
 PrometheusServer Port: 9953 
+<p align="center">
+  <img src="images/controller-diagram.png" alt="infra contexts and components" width="900">
+</p>
 
 ## Relationship to Cilium
 
