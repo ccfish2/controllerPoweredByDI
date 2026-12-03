@@ -1,0 +1,60 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: valid-kinds
+  namespace: gateway-conformance-infra
+spec:
+  listeners:
+  - allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute
+      namespaces:
+        from: Same
+    name: http-valid
+    port: 8080
+    protocol: HTTP
+  parentRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: allowed-route-kinds
+    namespace: gateway-conformance-infra
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-02T23:50:12Z"
+    message: ListenerSet is accepted
+    observedGeneration: 1
+    reason: Accepted
+    status: "True"
+    type: Accepted
+  - lastTransitionTime: "2026-12-02T23:50:12Z"
+    message: ListenerSet is programmed
+    observedGeneration: 1
+    reason: Programmed
+    status: "True"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-12-02T23:50:12Z"
+      message: Listener Accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T23:50:12Z"
+      message: Listener Programmed
+      observedGeneration: 1
+      reason: Programmed
+      status: "True"
+      type: Programmed
+    - lastTransitionTime: "2026-12-02T23:50:12Z"
+      message: Resolved Refs
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    name: http-valid
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute

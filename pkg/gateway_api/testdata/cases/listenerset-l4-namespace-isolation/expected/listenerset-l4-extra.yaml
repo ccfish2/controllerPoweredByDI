@@ -1,0 +1,93 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: l4-extra
+  namespace: l4-listenerset-ns
+spec:
+  listeners:
+  - allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: TCPRoute
+      namespaces:
+        from: Same
+    name: tcp-extra
+    port: 4000
+    protocol: TCP
+  - allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: UDPRoute
+      namespaces:
+        from: Same
+    name: udp-extra
+    port: 4001
+    protocol: UDP
+  parentRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: l4-namespace-isolation
+    namespace: gateway-conformance-infra
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-02T23:50:14Z"
+    message: ListenerSet is accepted
+    observedGeneration: 1
+    reason: Accepted
+    status: "True"
+    type: Accepted
+  - lastTransitionTime: "2026-12-02T23:50:14Z"
+    message: ListenerSet is programmed
+    observedGeneration: 1
+    reason: Programmed
+    status: "True"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-12-02T23:50:14Z"
+      message: Listener Accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T23:50:14Z"
+      message: Listener Programmed
+      observedGeneration: 1
+      reason: Programmed
+      status: "True"
+      type: Programmed
+    - lastTransitionTime: "2026-12-02T23:50:14Z"
+      message: Resolved Refs
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    name: tcp-extra
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: TCPRoute
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-12-02T23:50:14Z"
+      message: Listener Accepted
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T23:50:14Z"
+      message: Listener Programmed
+      observedGeneration: 1
+      reason: Programmed
+      status: "True"
+      type: Programmed
+    - lastTransitionTime: "2026-12-02T23:50:14Z"
+      message: Resolved Refs
+      observedGeneration: 1
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    name: udp-extra
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: UDPRoute

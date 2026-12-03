@@ -549,7 +549,7 @@ func (r *gatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
-	if dec != nil {
+	if dec != nil && len(dec.Spec.Resources) > 0 {
 		tracker.set("ensure DolphinEnvoyConfig")
 		if err := r.ensureEnvoyConfig(ctx, dec); err != nil {
 			scopedLog.WithError(err).Error("Unable to ensure DolphinEnvoyConfig")
@@ -629,7 +629,7 @@ type acceptedListeners struct {
 
 func (a *acceptedListeners) checkConflict(l gatewayv1.Listener) gatewayv1.ListenerConditionReason {
 	for i := range a.listeners {
-		if reason, ok := listenerPairConflict(&a.listeners[i], &l); ok {
+		if reason, ok := listenerSetPairConflict(&a.listeners[i], &l); ok {
 			return reason
 		}
 	}
@@ -672,14 +672,16 @@ func conflictsAcrossSources(listeners []ingestion.ListenerWithContext) listenerC
 			eligible = append(eligible, listener)
 		}
 
-		// Find conflicts within the source.
-		//
-		// Such conflicts never enter the accepted set
-		for name, conflict := range conflictsWithinSource(eligible) {
-			if conflicts[source] == nil {
-				conflicts[source] = map[gatewayv1.SectionName]listenerConflict{}
+		// Gateway listeners are independently addressable by hostname and may
+		// overlap. ListenerSet extension listeners, however, must be distinct
+		// from other entries in the same set.
+		if source.Kind == "ListenerSet" {
+			for name, conflict := range conflictsWithinListenerSetSource(eligible) {
+				if conflicts[source] == nil {
+					conflicts[source] = map[gatewayv1.SectionName]listenerConflict{}
+				}
+				conflicts[source][name] = conflict
 			}
-			conflicts[source][name] = conflict
 		}
 
 		for _, listener := range eligible {
@@ -739,6 +741,25 @@ func listenerPairConflict(first, second *gatewayv1.Listener) (gatewayv1.Listener
 	return "", false
 }
 
+func listenerSetPairConflict(first, second *gatewayv1.Listener) (gatewayv1.ListenerConditionReason, bool) {
+	if first == nil || second == nil || first.Port != second.Port {
+		return "", false
+	}
+
+	if first.Protocol != second.Protocol {
+		return gatewayv1.ListenerReasonProtocolConflict, true
+	}
+
+	if helpers.SNIHostnamesIntersect(
+		helpers.ListenerHostname(first),
+		helpers.ListenerHostname(second),
+	) {
+		return gatewayv1.ListenerReasonHostnameConflict, true
+	}
+
+	return listenerPairConflict(first, second)
+}
+
 func listenerConflictMessage(
 	reason gatewayv1.ListenerConditionReason,
 	self, other *gatewayv1.Listener,
@@ -787,6 +808,23 @@ func conflictsWithinSource(listeners []gatewayv1.Listener) map[gatewayv1.Section
 		}
 	}
 
+	return conflicts
+}
+
+func conflictsWithinListenerSetSource(listeners []gatewayv1.Listener) map[gatewayv1.SectionName]listenerConflict {
+	conflicts := map[gatewayv1.SectionName]listenerConflict{}
+	for i := range listeners {
+		for j := i + 1; j < len(listeners); j++ {
+			first := &listeners[i]
+			second := &listeners[j]
+			reason, ok := listenerSetPairConflict(first, second)
+			if !ok {
+				continue
+			}
+			conflicts[first.Name] = listenerConflict{reason: reason, message: listenerConflictMessage(reason, first, second)}
+			conflicts[second.Name] = listenerConflict{reason: reason, message: listenerConflictMessage(reason, second, first)}
+		}
+	}
 	return conflicts
 }
 
@@ -960,21 +998,29 @@ func (r *gatewayReconciler) setListenerSetStatuses(
 
 			_, isConflicted := conflictedListeners[lsSource][l.Name]
 
-			// if isConflicted {
-			// 	conds = merge(conds,
-			// 		listenerAcceptedCondition(ls.GetGeneration(), false, conflict.reason, "Listener has a conflict"),
-			// 		listenerProgrammedCondition(ls.GetGeneration(), false, conflict.reason, "Listener has a conflict"),
-			// 		listenerConflictedCondition(ls.GetGeneration(), conflict.reason, "Listener has a conflict"),
-			// 		metav1.Condition{
-			// 			Type:               string(gatewayv1.ListenerConditionResolvedRefs),
-			// 			Status:             metav1.ConditionTrue,
-			// 			Reason:             string(gatewayv1.ListenerReasonResolvedRefs),
-			// 			Message:            "Resolved Refs",
-			// 			ObservedGeneration: ls.GetGeneration(),
-			// 			LastTransitionTime: metav1.Now(),
-			// 		},
-			// 	)
-			// }
+			if isConflicted {
+				conflict := conflictedListeners[lsSource][l.Name]
+				conds = merge(conds,
+					listenerAcceptedCondition(ls.GetGeneration(), false, conflict.reason, "Listener has a conflict"),
+					listenerProgrammedCondition(ls.GetGeneration(), false, conflict.reason, "Listener has a conflict"),
+					metav1.Condition{
+						Type:               string(gatewayv1.ListenerConditionConflicted),
+						Status:             metav1.ConditionTrue,
+						Reason:             string(conflict.reason),
+						Message:            "Listener has a conflict",
+						ObservedGeneration: ls.GetGeneration(),
+						LastTransitionTime: metav1.Now(),
+					},
+					metav1.Condition{
+						Type:               string(gatewayv1.ListenerConditionResolvedRefs),
+						Status:             metav1.ConditionTrue,
+						Reason:             string(gatewayv1.ListenerReasonResolvedRefs),
+						Message:            "Resolved Refs",
+						ObservedGeneration: ls.GetGeneration(),
+						LastTransitionTime: metav1.Now(),
+					},
+				)
+			}
 
 			var supportedKinds []gatewayv1.RouteGroupKind
 			if !isConflicted {
@@ -1017,6 +1063,8 @@ func (r *gatewayReconciler) setListenerSetStatuses(
 
 			var attachedRoutes int32
 			attachedRoutes += int32(len(r.filterHTTPRoutesByListener(ctx, gw, &l, &lsSource, httpRoutes.Items, namespaceLabels, *ls)))
+			attachedRoutes += int32(len(r.filterGRPCRoutesByListener(ctx, gw, &l, &lsSource, grpcRoutes.Items, namespaceLabels, *ls)))
+			attachedRoutes += int32(len(r.filterTLSRoutesByListener(ctx, gw, &l, &lsSource, tlsRoutes.Items, namespaceLabels, *ls)))
 			attachedRoutes += int32(len(r.filterTCPRoutesByListener(ctx, gw, &l, &lsSource, tcpRoutes.Items, namespaceLabels, *ls)))
 			attachedRoutes += int32(len(r.filterUDPRoutesByListener(ctx, gw, &l, &lsSource, udpRoutes.Items, namespaceLabels, *ls)))
 
@@ -1255,7 +1303,7 @@ func (r *gatewayReconciler) filterTCPRoutesByListener(ctx context.Context, gw *g
 	for _, route := range routes {
 		if helpers.IsParentAttachable(ctx, gw, &route, route.Status.Parents, attachedListenerSets) &&
 			listenerisAllowed(gw, listener, &route, namespaceLabels) &&
-			parentRefMatched(gw, listener, route.GetNamespace(), route.Spec.ParentRefs) {
+			parentRefMatched(gw, listenerSource, listener, route.GetNamespace(), route.Spec.ParentRefs) {
 			filtered = append(filtered, route)
 		}
 	}
@@ -1268,7 +1316,7 @@ func (r *gatewayReconciler) filterUDPRoutesByListener(ctx context.Context, gw *g
 	for _, route := range routes {
 		if helpers.IsParentAttachable(ctx, gw, &route, route.Status.Parents, attachedListenerSets) &&
 			listenerisAllowed(gw, listener, &route, namespaceLabels) &&
-			parentRefMatched(gw, listener, route.GetNamespace(), route.Spec.ParentRefs) {
+			parentRefMatched(gw, listenerSource, listener, route.GetNamespace(), route.Spec.ParentRefs) {
 			filtered = append(filtered, route)
 		}
 	}
@@ -1702,8 +1750,8 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 		gwSource := gatewayFQR(gw)
 		var attachedRoutes int32
 		attachedRoutes += int32(len(r.filterHTTPRoutesByListener(ctx, gw, &l, &gwSource, httpRoutes.Items, namespaceLabels)))
-		attachedRoutes += int32(len(r.filterTLSRoutesByListener(ctx, gw, &l, tlsRoutes.Items, namespaceLabels)))
-		attachedRoutes += int32(len(r.filterGRPCRoutesByListener(ctx, gw, &l, grpcRoutes.Items, namespaceLabels)))
+		attachedRoutes += int32(len(r.filterTLSRoutesByListener(ctx, gw, &l, nil, tlsRoutes.Items, namespaceLabels)))
+		attachedRoutes += int32(len(r.filterGRPCRoutesByListener(ctx, gw, &l, nil, grpcRoutes.Items, namespaceLabels)))
 		attachedRoutes += int32(len(r.filterTCPRoutesByListener(ctx, gw, &l, &gwSource, tcpRoutes.Items, namespaceLabels)))
 		attachedRoutes += int32(len(r.filterUDPRoutesByListener(ctx, gw, &l, &gwSource, udpRoutes.Items, namespaceLabels)))
 
@@ -1741,13 +1789,14 @@ func (r *gatewayReconciler) setListenerStatus(ctx context.Context, gw *gatewayv1
 	return nil
 }
 
-func (r *gatewayReconciler) filterGRPCRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, routes []gatewayv1.GRPCRoute, namespaceLabels helpers.NamespaceLabelIndex) []gatewayv1.GRPCRoute {
+func (r *gatewayReconciler) filterGRPCRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, listenerSource *model.FullyQualifiedResource, routes []gatewayv1.GRPCRoute, namespaceLabels helpers.NamespaceLabelIndex, attachedListenerSets ...gatewayv1.ListenerSet) []gatewayv1.GRPCRoute {
 	var filtered []gatewayv1.GRPCRoute
 	for _, route := range routes {
-		if isAttachable(ctx, gw, &route, route.Status.Parents) &&
+		attachable := listenerSource != nil && listenerSource.Kind == "ListenerSet"
+		if (attachable || isAttachable(ctx, gw, &route, route.Status.Parents)) &&
 			listenerisAllowed(gw, listener, &route, namespaceLabels) &&
 			len(computeHostsForListener(listener, route.Spec.Hostnames)) > 0 &&
-			parentRefMatched(gw, listener, route.GetNamespace(), route.Spec.ParentRefs) {
+			parentRefMatched(gw, listenerSource, listener, route.GetNamespace(), route.Spec.ParentRefs) {
 			filtered = append(filtered, route)
 		}
 	}
@@ -1798,10 +1847,11 @@ func isRouteMatchGateway(gw *gatewayv1.Gateway, route metav1.Object, parents []g
 func (r *gatewayReconciler) filterHTTPRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, listenerSource *model.FullyQualifiedResource, routes []gatewayv1.HTTPRoute, namespaceLabels helpers.NamespaceLabelIndex, attachedListenerSets ...gatewayv1.ListenerSet) []gatewayv1.HTTPRoute {
 	var filtered []gatewayv1.HTTPRoute
 	for _, route := range routes {
-		if isAttachable(ctx, gw, &route, route.Status.Parents) &&
+		attachable := listenerSource != nil && listenerSource.Kind == "ListenerSet"
+		if (attachable || isAttachable(ctx, gw, &route, route.Status.Parents)) &&
 			listenerisAllowed(gw, listener, &route, namespaceLabels) &&
 			len(computeHostsForListener(listener, route.Spec.Hostnames)) > 0 &&
-			parentRefMatched(gw, listener, route.GetNamespace(), route.Spec.ParentRefs) {
+			parentRefMatched(gw, listenerSource, listener, route.GetNamespace(), route.Spec.ParentRefs) {
 			filtered = append(filtered, route)
 		}
 	}
@@ -1809,13 +1859,14 @@ func (r *gatewayReconciler) filterHTTPRoutesByListener(ctx context.Context, gw *
 }
 
 // permited, and matched
-func (r *gatewayReconciler) filterTLSRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, routes []gatewayv1.TLSRoute, namespaceLabels helpers.NamespaceLabelIndex, attachedListenerSets ...gatewayv1.ListenerSet) []gatewayv1.TLSRoute {
+func (r *gatewayReconciler) filterTLSRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, listenerSource *model.FullyQualifiedResource, routes []gatewayv1.TLSRoute, namespaceLabels helpers.NamespaceLabelIndex, attachedListenerSets ...gatewayv1.ListenerSet) []gatewayv1.TLSRoute {
 	var filtered []gatewayv1.TLSRoute
 	for _, route := range routes {
-		if isAttachable(ctx, gw, &route, route.Status.Parents) &&
+		attachable := listenerSource != nil && listenerSource.Kind == "ListenerSet"
+		if (attachable || isAttachable(ctx, gw, &route, route.Status.Parents)) &&
 			listenerisAllowed(gw, listener, &route, namespaceLabels) &&
 			len(computeHostsForListener(listener, route.Spec.Hostnames)) > 0 &&
-			parentRefMatched(gw, listener, route.GetNamespace(), route.Spec.ParentRefs) {
+			parentRefMatched(gw, listenerSource, listener, route.GetNamespace(), route.Spec.ParentRefs) {
 			filtered = append(filtered, route)
 		}
 	}
@@ -1948,9 +1999,16 @@ func resolveAllowedNamespaces(ctx context.Context, c client.Client, listenerName
 	return map[string]struct{}{listenerNamespace: {}}
 }
 
-func parentRefMatched(gw *gatewayv1.Gateway, listener *gatewayv1.Listener, routeNamespace string, parefs []gatewayv1.ParentReference) bool {
+func parentRefMatched(gw *gatewayv1.Gateway, listenerSource *model.FullyQualifiedResource, listener *gatewayv1.Listener, routeNamespace string, parefs []gatewayv1.ParentReference) bool {
 	for _, ref := range parefs {
-		if string(ref.Name) == gw.GetName() && gw.GetNamespace() == helpers.NamespaceDerefOr(ref.Namespace, routeNamespace) {
+		sourceMatches := string(ref.Name) == gw.GetName() &&
+			gw.GetNamespace() == helpers.NamespaceDerefOr(ref.Namespace, routeNamespace)
+		if listenerSource != nil && listenerSource.Kind == "ListenerSet" {
+			sourceMatches = helpers.IsListenerSet(ref) &&
+				string(ref.Name) == listenerSource.Name &&
+				listenerSource.Namespace == helpers.NamespaceDerefOr(ref.Namespace, routeNamespace)
+		}
+		if sourceMatches {
 			if ref.SectionName == nil && ref.Port == nil {
 				return true
 			}
@@ -2024,7 +2082,7 @@ func (r *gatewayReconciler) filterGRPCRoutesByGateway(ctx context.Context, gw *g
 		// ParentRefs and the listener's namespace/kind policy instead.
 		for i := range gw.Spec.Listeners {
 			listener := &gw.Spec.Listeners[i]
-			if !parentRefMatched(gw, listener, route.Namespace, route.Spec.ParentRefs) ||
+			if !parentRefMatched(gw, nil, listener, route.Namespace, route.Spec.ParentRefs) ||
 				!listenerisAllowed(gw, listener, &route, namespaceLabels) ||
 				len(computeHostsForListener(listener, route.Spec.Hostnames)) == 0 {
 				continue

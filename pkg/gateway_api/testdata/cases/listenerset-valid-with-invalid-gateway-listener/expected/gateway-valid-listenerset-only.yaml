@@ -1,0 +1,57 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: valid-listenerset-only
+  namespace: gateway-conformance-infra
+spec:
+  allowedListeners:
+    namespaces:
+      from: Same
+  gatewayClassName: dolphin
+  listeners:
+  - allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: InvalidRoute
+      namespaces:
+        from: Same
+    name: invalid-http
+    port: 80
+    protocol: HTTP
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-02T23:50:17Z"
+    message: No Accepted Listeners
+    observedGeneration: 1
+    reason: ListenersNotValid
+    status: "False"
+    type: Accepted
+  - lastTransitionTime: "2026-12-02T23:50:17Z"
+    message: No Accepted Listeners
+    observedGeneration: 1
+    reason: ListenersNotValid
+    status: "False"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 0
+    conditions:
+    - lastTransitionTime: "2026-12-02T23:50:17Z"
+      message: Listener not valid. None of the Allowed Route Kinds are supported.
+      observedGeneration: 1
+      reason: Invalid
+      status: "False"
+      type: Accepted
+    - lastTransitionTime: "2026-12-02T23:50:17Z"
+      message: Address not ready yet
+      observedGeneration: 1
+      reason: Pending
+      status: "False"
+      type: Programmed
+    - lastTransitionTime: "2026-12-02T23:50:17Z"
+      message: Unsupported Route Kinds in allowedRoutes.kinds
+      observedGeneration: 1
+      reason: InvalidRouteKinds
+      status: "False"
+      type: ResolvedRefs
+    name: invalid-http
+    supportedKinds: []
