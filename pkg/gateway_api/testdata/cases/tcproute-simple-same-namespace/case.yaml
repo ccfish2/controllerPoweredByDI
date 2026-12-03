@@ -1,0 +1,5 @@
+reconcile: [gateway]
+rounds: 1
+expectError: false
+installedCRDs:
+- tcproutes.v1alpha2.gateway.networking.k8s.io

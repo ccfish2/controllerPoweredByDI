@@ -1186,11 +1186,10 @@ func (r *gatewayReconciler) runGatewayRouteChecks(ctx context.Context, input rou
 	}
 
 	setInitialRouteConditions(input, parent)
-	// if err := runCheckFuncs(input, parent, gatewayCheckFuncs, "Gateway"); err != nil {
-	// 	return err
-	// }
-	return nil
-	//return runCheckFuncs(input, parent, backendCheckFuncs, "Backend")
+	if err := runCheckFuncs(input, parent, gatewayCheckFuncs, "Gateway"); err != nil {
+		return err
+	}
+	return runCheckFuncs(input, parent, backendCheckFuncs, "Backend")
 }
 
 var gatewayCheckFuncs = []routechecks.CheckWithParentFunc{

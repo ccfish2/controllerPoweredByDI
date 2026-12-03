@@ -103,10 +103,27 @@ func (u *UDPRouteInput) GetParentGammaService(parent gatewayv1.ParentReference) 
 }
 
 func (u *UDPRouteInput) GetListenerOwner(parent gatewayv1.ParentReference) (ListenerOwner, error) {
-	return nil, nil
+	if u.gateways == nil {
+		u.gateways = make(map[gatewayv1.ParentReference]ListenerOwner)
+	}
+	if owner, exists := u.gateways[parent]; exists {
+		return owner, nil
+	}
+	owner, err := ResolveListenerOwner(u.Ctx, u.Client, parent, u.GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+	u.gateways[parent] = owner
+	return owner, nil
 }
 
-func (u *UDPRouteInput) SetAllParentCondition(condition metav1.Condition) {}
+func (u *UDPRouteInput) SetAllParentCondition(condition metav1.Condition) {
+	condition.LastTransitionTime = metav1.NewTime(time.Now())
+	condition.ObservedGeneration = u.UDPRoute.GetGeneration()
+	for _, parent := range u.UDPRoute.Spec.ParentRefs {
+		u.mergeStatusConditions(parent, []metav1.Condition{condition})
+	}
+}
 
 func (u *UDPRouteInput) Log() *logrus.Entry {
 	return u.Logger
@@ -117,5 +134,13 @@ func (u *UDPRouteInput) GetValidProtocols() []gatewayv1.ProtocolType {
 }
 
 func (u *UDPRouteInput) GetGateway(parent gatewayv1.ParentReference) (*gatewayv1.Gateway, error) {
-	return nil, nil
+	owner, err := u.GetListenerOwner(parent)
+	if err != nil {
+		return nil, err
+	}
+	gatewayOwner, ok := owner.(*GatewayListenerOwner)
+	if !ok {
+		return nil, fmt.Errorf("parent %q is not a Gateway", parent.Name)
+	}
+	return gatewayOwner.Gateway, nil
 }

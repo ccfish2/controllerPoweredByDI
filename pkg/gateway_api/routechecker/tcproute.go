@@ -102,26 +102,26 @@ func (t *TCPRouteInput) GetParentGammaService(parent gatewayv1.ParentReference) 
 }
 
 func (t *TCPRouteInput) GetListenerOwner(parent gatewayv1.ParentReference) (ListenerOwner, error) {
-	// if t.gateways == nil {
-	// 	t.gateways = make(map[gatewayv1.ParentReference]ListenerOwner)
-	// }
-
-	// if owner, exists := t.gateways[parent]; exists {
-	// 	return owner, nil
-	// }
-
-	// owner, err := ResolveListenerOwner(t.Ctx, t.Client, parent, t.GetNamespace())
-	// if err != nil {
-	// 	return nil, err
-	// }
-
-	// t.gateways[parent] = owner
-
-	return nil, nil
+	if t.gateways == nil {
+		t.gateways = make(map[gatewayv1.ParentReference]ListenerOwner)
+	}
+	if owner, exists := t.gateways[parent]; exists {
+		return owner, nil
+	}
+	owner, err := ResolveListenerOwner(t.Ctx, t.Client, parent, t.GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+	t.gateways[parent] = owner
+	return owner, nil
 }
 
 func (t *TCPRouteInput) SetAllParentCondition(condition metav1.Condition) {
-	return
+	condition.LastTransitionTime = metav1.NewTime(time.Now())
+	condition.ObservedGeneration = t.TCPRoute.GetGeneration()
+	for _, parent := range t.TCPRoute.Spec.ParentRefs {
+		t.mergeStatusConditions(parent, []metav1.Condition{condition})
+	}
 }
 
 func (t *TCPRouteInput) Log() *logrus.Entry {
@@ -133,5 +133,13 @@ func (t *TCPRouteInput) GetValidProtocols() []gatewayv1.ProtocolType {
 }
 
 func (t *TCPRouteInput) GetGateway(parent gatewayv1.ParentReference) (*gatewayv1.Gateway, error) {
-	return nil, nil
+	owner, err := t.GetListenerOwner(parent)
+	if err != nil {
+		return nil, err
+	}
+	gatewayOwner, ok := owner.(*GatewayListenerOwner)
+	if !ok {
+		return nil, fmt.Errorf("parent %q is not a Gateway", parent.Name)
+	}
+	return gatewayOwner.Gateway, nil
 }
