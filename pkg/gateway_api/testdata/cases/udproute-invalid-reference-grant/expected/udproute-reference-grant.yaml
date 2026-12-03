@@ -1,0 +1,40 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: UDPRoute
+metadata:
+  name: reference-grant
+  namespace: gateway-conformance-infra
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: gateway-udproute-referencegrant
+    namespace: gateway-conformance-infra
+  rules:
+  - backendRefs:
+    - group: ""
+      kind: Service
+      name: web-backend
+      namespace: gateway-conformance-web-backend
+      port: 8080
+      weight: 1
+status:
+  parents:
+  - conditions:
+    - lastTransitionTime: "2026-12-03T01:46:26Z"
+      message: Accepted UDPRoute
+      observedGeneration: 1
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-03T01:46:26Z"
+      message: Cross namespace references are not allowed
+      observedGeneration: 1
+      reason: RefNotPermitted
+      status: "False"
+      type: ResolvedRefs
+    controllerName: io.dolphin/gateway-controller
+    parentRef:
+      group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway-udproute-referencegrant
+      namespace: gateway-conformance-infra
