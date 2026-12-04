@@ -1,0 +1,45 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: host-networking
+  namespace: gateway-conformance-infra
+spec:
+  gatewayClassName: dolphin
+  listeners:
+  - name: udp
+    port: 22
+    protocol: UDP
+status:
+  conditions:
+  - lastTransitionTime: "2026-12-04T18:06:54Z"
+    message: Gateway successfully scheduled
+    reason: Accepted
+    status: "True"
+    type: Accepted
+  - lastTransitionTime: "2026-12-04T18:06:54Z"
+    message: Gateway waiting for address
+    reason: AddressNotAssigned
+    status: "False"
+    type: Programmed
+  listeners:
+  - attachedRoutes: 1
+    conditions:
+    - lastTransitionTime: "2026-12-04T18:06:54Z"
+      message: Listener Accepted
+      reason: Accepted
+      status: "True"
+      type: Accepted
+    - lastTransitionTime: "2026-12-04T18:06:54Z"
+      message: Listener Programmed
+      reason: Programmed
+      status: "True"
+      type: Programmed
+    - lastTransitionTime: "2026-12-04T18:06:54Z"
+      message: Resolved Refs
+      reason: ResolvedRefs
+      status: "True"
+      type: ResolvedRefs
+    name: udp
+    supportedKinds:
+    - group: gateway.networking.k8s.io
+      kind: UDPRoute

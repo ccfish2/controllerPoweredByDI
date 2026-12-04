@@ -8,6 +8,7 @@ import (
 
 	"github.com/ccfish2/infra/pkg/k8s/client"
 	"github.com/sirupsen/logrus"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -185,10 +186,24 @@ func TestNewGatewayAPIPreconditionsDisabled(t *testing.T) {
 }
 
 func TestRegisterReconciler(t *testing.T) {
-	got, err := registerReconcilers(nil, "dolphin-secrets", 30, nil, nil)
+	got, err := registerReconcilers(nil, "dolphin-secrets", 30, nil, nil, false)
 
 	require.ErrorContains(t, err, "controller-runtime manager is nil")
 	assert.Nil(t, got)
+}
+
+func TestGatewayAPIHostNetworkFlag(t *testing.T) {
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	gatewayApiConfig{}.Flags(flags)
+
+	enabled, err := flags.GetBool("enable-gateway-api-hostnetwork")
+	require.NoError(t, err)
+	assert.False(t, enabled)
+
+	require.NoError(t, flags.Parse([]string{"--enable-gateway-api-hostnetwork=true"}))
+	enabled, err = flags.GetBool("enable-gateway-api-hostnetwork")
+	require.NoError(t, err)
+	assert.True(t, enabled)
 }
 
 func TestCheckRequiredCRDs(t *testing.T) {

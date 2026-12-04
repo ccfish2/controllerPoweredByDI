@@ -51,6 +51,7 @@ var Cell = cell.Module(
 			EnableGatewayAPISecretsSync: true,
 			GatewayAPISecretsNamespace:  CiliumSecretsNamespace,
 			EnableGatewayAPI:            true,
+			EnableGatewayAPIHostnetwork: false,
 		}),
 
 	cell.ProvidePrivate(newGatewayAPIPreconditions),
@@ -319,12 +320,14 @@ type gatewayApiConfig struct {
 	EnableGatewayAPISecretsSync bool   `mapstructure:"enable-gateway-api-secrets-sync,omitempty"`
 	GatewayAPISecretsNamespace  string `mapstructure:"gateway-api-secrets-namespace,omitempty"`
 	EnableGatewayAPI            bool   `mapstructure:"enable-gateway-api,omitempty"`
+	EnableGatewayAPIHostnetwork bool   `mapstructure:"enable-gateway-api-hostnetwork,omitempty"`
 }
 
 func (r gatewayApiConfig) Flags(flags *pflag.FlagSet) {
 	flags.BoolVar(&r.EnableGatewayAPISecretsSync, "enable-gateway-api-secrets-sync", false, "")
 	flags.StringVar(&r.GatewayAPISecretsNamespace, "gateway-api-secrets-namespace", CiliumSecretsNamespace, "")
 	flags.BoolVar(&r.EnableGatewayAPI, "enable-gateway-api", true, "")
+	flags.BoolVar(&r.EnableGatewayAPIHostnetwork, "enable-gateway-api-hostnetwork", false, "Enables Gateway API host-network mode.")
 }
 
 type gatewayAPIParams struct {
@@ -384,6 +387,7 @@ func initGatewayAPIController(params gatewayAPIParams) (*GatewayAPIController, e
 		operatorOption.Config.ProxyIdleTimeoutSeconds,
 		logger,
 		installedKinds,
+		params.Config.EnableGatewayAPIHostnetwork,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gateway controller: %w", err)
@@ -403,6 +407,7 @@ func registerReconcilers(
 	idelTimeoutSeconds int,
 	logger *slog.Logger,
 	installedCRDs []schema.GroupVersionKind,
+	hostNetworkEnabled bool,
 ) (*GatewayAPIController, error) {
 	if mgr == nil {
 		return nil, errors.New("controller-runtime manager is nil")
@@ -425,6 +430,7 @@ func registerReconcilers(
 			false,
 			logger,
 			installedCRDs,
+			hostNetworkEnabled,
 		),
 		newGRPCRouteReconciler(mgr),
 		newtlsrouteReconciler(mgr),

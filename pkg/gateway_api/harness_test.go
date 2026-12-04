@@ -77,6 +77,8 @@ type caseConfig struct {
 	// Use a fake controller-runtime client to exercise objects rejected by
 	// current CRD admission (defense-in-depth validator coverage).
 	UseFakeClient bool `json:"useFakeClient,omitempty"`
+	// Enable Gateway API host-network mode for the case.
+	HostNetworkEnabled bool `json:"hostNetworkEnabled,omitempty"`
 }
 
 type testCase struct {
@@ -520,6 +522,7 @@ func buildReconcilers(tc testCase) map[string]reconcilerEntry {
 		logger:             logger,
 		controllerName:     controllerName,
 		installedCRDs:      installed,
+		hostNetworkEnabled: tc.Config.HostNetworkEnabled,
 	}
 	gw.routeStatusManager = NewRouteStatusManager(caseClient, logger, controllerName)
 
@@ -904,6 +907,8 @@ func runCase(ctx context.Context, tc testCase) {
 				&gatewayv1.HTTPRoute{},
 				&gatewayv1.GRPCRoute{},
 				&gatewayv1.TLSRoute{},
+				&gatewayv1.TCPRoute{},
+				&gatewayv1.UDPRoute{},
 				&gatewayv1.BackendTLSPolicy{},
 				&gatewayv1.ListenerSet{},
 			)

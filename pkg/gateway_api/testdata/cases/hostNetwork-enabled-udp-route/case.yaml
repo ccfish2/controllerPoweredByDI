@@ -1,0 +1,7 @@
+reconcile: [gateway]
+rounds: 1
+expectError: true
+useFakeClient: true
+hostNetworkEnabled: true
+installedCRDs:
+  - udproutes.v1alpha2.gateway.networking.k8s.io

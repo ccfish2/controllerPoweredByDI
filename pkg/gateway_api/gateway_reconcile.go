@@ -841,14 +841,6 @@ func (r *gatewayReconciler) validateListener(ctx context.Context, l gatewayv1.Li
 		res.isValid = false
 	}
 
-	// if r.hostNetworkEnabled && isL4Protocol(l.Protocol) {
-	// 	res.invalidMessages = append(res.invalidMessages,
-	// 		fmt.Sprintf("%s listeners are not supported when Gateway API Host Network mode is enabled", l.Protocol))
-	// 	res.invalidReason = gatewayv1.ListenerReasonUnsupportedProtocol
-	// 	res.isValid = false
-	// 	return res
-	// }
-
 	if l.AllowedRoutes != nil && len(l.AllowedRoutes.Kinds) > 0 {
 		res.supportedKinds = []gatewayv1.RouteGroupKind{}
 		for _, supported := range allSupported {
@@ -1244,13 +1236,13 @@ func (r *gatewayReconciler) checkRouteSupported(input routechecks.Input, parent 
 				Type:    string(gatewayv1.RouteConditionAccepted),
 				Status:  metav1.ConditionFalse,
 				Reason:  string(gatewayv1.RouteReasonUnsupportedValue),
-				Message: fmt.Sprintf("%s is not supported when Gateway API Host Network mode is enabled", k),
+				Message: fmt.Sprintf("%s is not supported: Gateway API Host Network mode is enabled", k),
 			})
 			input.SetParentCondition(parent, metav1.Condition{
 				Type:    string(gatewayv1.RouteConditionResolvedRefs),
 				Status:  metav1.ConditionUnknown,
 				Reason:  string(gatewayv1.RouteReasonPending),
-				Message: "Backend references were not evaluated because this route type is not supported in Gateway API Host Network mode",
+				Message: "Backend references were not evaluated because this route type is not supported: Gateway API Host Network mode is enabled",
 			})
 			return false
 		}

@@ -61,7 +61,7 @@ type gatewayReconciler struct {
 	controllerName     string
 }
 
-func newGatewayReconciler(mgr ctrl.Manager, secretsNamespace string, idleTimeoutSeconds int, enableIpv4 bool, enableIpv6 bool, logger *slog.Logger, installedCRDs []schema.GroupVersionKind) *gatewayReconciler {
+func newGatewayReconciler(mgr ctrl.Manager, secretsNamespace string, idleTimeoutSeconds int, enableIpv4 bool, enableIpv6 bool, logger *slog.Logger, installedCRDs []schema.GroupVersionKind, hostNetworkEnabled bool) *gatewayReconciler {
 	scopedLog := logger.With(logfields.Controller, gateway)
 	reconciler := &gatewayReconciler{
 		Client:             mgr.GetClient(),
@@ -73,6 +73,7 @@ func newGatewayReconciler(mgr ctrl.Manager, secretsNamespace string, idleTimeout
 		EnableIPv6:         enableIpv6,
 		logger:             scopedLog,
 		installedCRDs:      installedCRDs,
+		hostNetworkEnabled: hostNetworkEnabled,
 		controllerName:     "io.dolphin/gateway-controller",
 	}
 	reconciler.routeStatusManager = NewRouteStatusManager(
