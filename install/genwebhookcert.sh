@@ -11,27 +11,33 @@ NAMESPACE="${NAMESPACE:-dolphin}"
 SERVICE="${SERVICE:-dolphin-operator-webhook}"
 SECRET="${SECRET:-dolphin-webhook-tls}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MANIFEST_DIR="${MANIFEST_DIR:-${SCRIPT_DIR}/../install/manifests/webhook}"
+MANIFEST_DIR="${MANIFEST_DIR:-${SCRIPT_DIR}/manifests/webhook}"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/../.webhook-certs}"   # contains the private key: keep it git-ignored
 
-# --- Generate cert ---
-if [[ ! -d mkcert ]]; then
-  git clone https://github.com/FiloSottile/mkcert.git
+# --- Get mkcert on PATH ---
+# Build in a temp dir so the repo checkout is not polluted, and put the binary
+# on PATH (a binary in the current directory is NOT found by `command -v`).
+if ! command -v mkcert >/dev/null 2>&1; then
+  command -v go >/dev/null 2>&1 || { echo "error: 'go' not found in PATH (needed to build mkcert)" >&2; exit 1; }
+  BUILD_DIR="$(mktemp -d)"
+  trap 'rm -rf "$BUILD_DIR"' EXIT
+  git clone --depth 1 https://github.com/FiloSottile/mkcert.git "${BUILD_DIR}/src"
+  mkdir -p "${BUILD_DIR}/bin"
+  ( cd "${BUILD_DIR}/src" && go build -o "${BUILD_DIR}/bin/mkcert" . )
+  if [[ ! -x "${BUILD_DIR}/bin/mkcert" ]]; then
+    echo "error: mkcert build failed, binary not found" >&2
+    exit 1
+  fi
+  export PATH="${BUILD_DIR}/bin:${PATH}"
 fi
-cd mkcert
-go build -ldflags "-X main.Version=$(git describe --tags)"
-ls -l mkcert
-if [[ ! -x ./mkcert ]]; then
-  echo "mkcert binary does not exits"
-  ls -l
-  exit 1
-fi
-
-echo "binary mkcert exist"
-ls -l mkcert
+echo "using mkcert: $(command -v mkcert)"
 
 for bin in mkcert kubectl base64 sed; do
   command -v "$bin" >/dev/null 2>&1 || { echo "error: '$bin' not found in PATH" >&2; exit 1; }
+done
+
+for f in service.yaml validatingwebhookconfiguration.yaml.tmpl; do
+  [[ -f "${MANIFEST_DIR}/${f}" ]] || { echo "error: missing ${MANIFEST_DIR}/${f}" >&2; exit 1; }
 done
 
 mkdir -p "$OUT_DIR"

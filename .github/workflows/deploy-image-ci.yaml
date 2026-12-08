@@ -173,13 +173,15 @@ jobs:
       # TODO: this step still points at quay.io with head_sha, which the
       # builder never pushes (it pushes docker.io/jimin1/...:<tag>), and it
       # overlaps with the helm install further down. Consider removing it.
+      - name: Generate webhook certs
+        run: bash ./install/genwebhookcert.sh
+
       - name: Deploy Dolphin Operator
         run: |
           echo "Deploying image: quay.io/${{ secrets.QUAY_ORGANIZATION_DEV }}:${IMAGE_TAG}"
 
           # Ensure the application namespace exists.
           kubectl create namespace dolphin || true
-          bash ./install/genwebhookcert.sh
 
           # Override the container image in the Kind-specific
           # deployment manifests.

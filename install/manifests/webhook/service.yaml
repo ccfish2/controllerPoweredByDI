@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: __SERVICE__
+  namespace: __NAMESPACE__
+spec:
+  selector:
+    component: dolphin-operator      # matches the StatefulSet pod labels
+  ports:
+  - name: webhook
+    port: 443
+    targetPort: 9444                 # --webhook-port=9444
+    protocol: TCP
