@@ -72,7 +72,7 @@ echo ">> applying ValidatingWebhookConfiguration"
 sed -e "s|__NAMESPACE__|${NAMESPACE}|g" \
     -e "s|__SERVICE__|${SERVICE}|g" \
     -e "s|__CA_BUNDLE__|${CA_BUNDLE}|g" \
-  "${MANIFEST_DIR}/validatingwebhookconfiguration.yaml.tmpl" | kubectl apply -f -
+  "${MANIFEST_DIR}/validatingwebhookconfiguration.yaml" | kubectl apply -f -
 
 echo
 echo "done. verify SANs with:"
