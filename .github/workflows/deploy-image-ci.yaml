@@ -51,6 +51,14 @@ jobs:
           echo "IMAGE_TAG=${TAG}" >> "$GITHUB_ENV"
           echo "Using image tag: ${TAG}"
 
+      # Make the validated image tag available to downstream Gateway API workflows.
+      - name: Upload image tag for Gateway API workflows
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-tag
+          path: image_tag.txt
+          retention-days: 1
+
       # ============================================================
       # 2. Set up Docker
       # ============================================================
