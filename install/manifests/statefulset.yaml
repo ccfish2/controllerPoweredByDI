@@ -40,6 +40,10 @@ spec:
           hostPort: 9953
           name: prometheus
           protocol: TCP
+        - containerPort: 9444
+          hostPort: 9444        # required to match containerPort because hostNetwork: true
+          name: webhook
+          protocol: TCP
         livenessProbe:
           failureThreshold: 3
           httpGet:
@@ -63,6 +67,10 @@ spec:
           timeoutSeconds: 3
         command:
         - /usr/bin/dolphin-operator
+        args:
+        - --webhook-enabled=true
+        - --webhook-port=9444
+        - --webhook-cert-dir=/etc/dolphin/webhook-certs
         env:
         - name: K8S_NODE_NAME
           valueFrom:
@@ -84,6 +92,9 @@ spec:
           readOnly: true
         - name: log-volume
           mountPath: /tmp/logs
+        - name: webhook-certs
+          mountPath: /etc/dolphin/webhook-certs
+          readOnly: true
       dnsPolicy: ClusterFirst
       nodeSelector:
         kubernetes.io/os: linux
@@ -91,8 +102,12 @@ spec:
       restartPolicy: Always
       schedulerName: default-scheduler
       serviceAccountName: dolphin-operator
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 30        
+      # under volumes:
       volumes:
+      - name: webhook-certs
+        secret:
+          secretName: dolphin-webhook-tls
       - name: dolphin-config-path
         configMap:
           name: dolphin-config

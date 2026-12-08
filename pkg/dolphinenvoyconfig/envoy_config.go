@@ -29,6 +29,12 @@ func (r *envoyconfigReconciler) getEnvoyConfigFroService(svc *corev1.Service) (*
 	if err != nil {
 		return nil, err
 	}
+
+	ports, err := getServicePorts(svc)
+	if err != nil {
+		return nil, err
+	}
+
 	return &dolphinv1.DolphinEnvoyConfig{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       dolphinv1.DECKindDefinition,
@@ -43,12 +49,28 @@ func (r *envoyconfigReconciler) getEnvoyConfigFroService(svc *corev1.Service) (*
 				{
 					Name:      svc.GetName(),
 					Namespace: svc.GetNamespace(),
+					Ports:     ports,
 				},
 			},
 			Resources: resources,
 		},
 	}, nil
+}
 
+// getServicePorts returns the service's frontend ports, which the DEC's
+// services[].ports field (and the DEC validating webhook) requires.
+func getServicePorts(svc *corev1.Service) ([]uint16, error) {
+	ports := make([]uint16, 0, len(svc.Spec.Ports))
+	for _, p := range svc.Spec.Ports {
+		if p.Port <= 0 || p.Port > 65535 {
+			continue
+		}
+		ports = append(ports, uint16(p.Port))
+	}
+	if len(ports) == 0 {
+		return nil, fmt.Errorf("service %s/%s has no usable ports", svc.GetNamespace(), svc.GetName())
+	}
+	return ports, nil
 }
 
 func (r *envoyconfigReconciler) getResources(svc *corev1.Service) ([]dolphinv1.XDSResource, error) {

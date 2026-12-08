@@ -1,0 +1,23 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: dolphin-dec-validator
+  annotations:
+    cert-manager.io/inject-ca-from: dolphin/dolphin-webhook-cert
+webhooks:
+- name: vdolphinenvoyconfig.dolphin.io
+  admissionReviewVersions: [v1]
+  sideEffects: None
+  failurePolicy: Ignore        # switch to Fail once rollout is proven
+  timeoutSeconds: 5
+  clientConfig:
+    service:
+      namespace: dolphin
+      name: dolphin-operator-webhook
+      path: /validate-dolphin-io-v1-dolphinenvoyconfig
+      port: 443
+  rules:
+  - apiGroups: [dolphin.io]
+    apiVersions: [v1]
+    resources: [dolphinenvoyconfigs]
+    operations: [CREATE, UPDATE]
