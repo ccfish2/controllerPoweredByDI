@@ -179,6 +179,7 @@ jobs:
 
           # Ensure the application namespace exists.
           kubectl create namespace dolphin || true
+          bash ./install/genwebhookcert.sh
 
           # Override the container image in the Kind-specific
           # deployment manifests.

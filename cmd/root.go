@@ -38,6 +38,7 @@ import (
 	"github.com/ccfish2/controllerPoweredByDI/pkg/ingress"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/libipam"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/secretsync"
+	"github.com/ccfish2/controllerPoweredByDI/pkg/webhook"
 
 	// dolphin
 	operatorapi "github.com/ccfish2/dolphin/api/v1/operator/server"
@@ -161,6 +162,7 @@ var (
 		api.MetricsHandlerCell,
 		controller.Cell,
 		operatorapi.SpecCell,
+		webhook.Cell,
 		api.ServerCell,
 		job.Cell,
 

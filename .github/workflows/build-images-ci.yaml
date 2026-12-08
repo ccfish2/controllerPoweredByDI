@@ -1,10 +1,14 @@
 name: Image CI Builder
+
 on:
-  pull_request_target:
+  workflow_dispatch:
+
+  pull_request:
     types:
       - opened
       - synchronize
       - reopened
+
   push:
     branches:
       - main
@@ -49,6 +53,10 @@ jobs:
         run: go test ./pkg/gateway_api/... -count=1 -v
 
   build-and-push-prs:
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'pull_request'
     timeout-minutes: 45
     name: Build and Push Images
     runs-on: ubuntu-22.04
@@ -150,7 +158,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   image-digests:
-    if: ${{ always() }}
+    if: ${{ always() && needs.build-and-push-prs.result == 'success' }}
     name: Display Digests
     runs-on: ubuntu-22.04
     needs: build-and-push-prs
