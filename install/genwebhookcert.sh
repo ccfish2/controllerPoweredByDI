@@ -36,7 +36,7 @@ for bin in mkcert kubectl base64 sed; do
   command -v "$bin" >/dev/null 2>&1 || { echo "error: '$bin' not found in PATH" >&2; exit 1; }
 done
 
-for f in service.yaml validatingwebhookconfiguration.yaml.tmpl; do
+for f in service.yaml validatingwebhookconfiguration.yaml; do
   [[ -f "${MANIFEST_DIR}/${f}" ]] || { echo "error: missing ${MANIFEST_DIR}/${f}" >&2; exit 1; }
 done
 
