@@ -53,7 +53,10 @@ jobs:
         run: go test ./pkg/gateway_api/... -count=1 -v
 
   build-and-push-prs:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'pull_request'
     timeout-minutes: 45
     name: Build and Push Images
     runs-on: ubuntu-22.04
