@@ -464,6 +464,9 @@ jobs:
       #
       # This ensures the operator is running before functional
       # tests are executed.
+      - name: Generate webhook certs
+        run: bash ./install/genwebhookcert.sh
+
       - name: Deploy the StatefulSet Operartor and Wait for Dolphin Operator to be Ready
         run: |
           kubectl apply -f install/manifests/statefulset.yaml
