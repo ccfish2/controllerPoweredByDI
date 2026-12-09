@@ -127,7 +127,11 @@ func (t *tlsrouteReconciler) updateStatus(ctx context.Context, original *gateway
 	if cmp.Equal(oldStatus, newStatus, opts) {
 		return nil
 	}
-	return t.Client.Status().Update(ctx, new)
+	if err := t.Client.Status().Update(ctx, new); err != nil {
+		return err
+	}
+	t.eventRecorder.RouteAccepted(new, oldStatus.Parents, newStatus.Parents)
+	return nil
 }
 
 func (t *tlsrouteReconciler) handleReconcileErrorWithStatus(ctx context.Context, reconcileErr error, original *gatewayv1.TLSRoute, modified *gatewayv1.TLSRoute) (ctrl.Result, error) {

@@ -15,6 +15,7 @@ import (
 	dolphinv1 "github.com/ccfish2/infra/pkg/k8s/apis/dolphin.io/v1"
 	"github.com/ccfish2/infra/pkg/logging/logfields"
 
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -58,6 +59,7 @@ type gatewayReconciler struct {
 	hostNetworkEnabled bool
 
 	routeStatusManager *RoutesStsMgr
+	eventRecorder      *events.Recorder
 	controllerName     string
 }
 
@@ -75,12 +77,14 @@ func newGatewayReconciler(mgr ctrl.Manager, secretsNamespace string, idleTimeout
 		installedCRDs:      installedCRDs,
 		hostNetworkEnabled: hostNetworkEnabled,
 		controllerName:     "io.dolphin/gateway-controller",
+		eventRecorder:      events.New(mgr.GetEventRecorderFor("dolphin-gateway-controller")),
 	}
 	reconciler.routeStatusManager = NewRouteStatusManager(
 		mgr.GetClient(),
 		scopedLog,
 		controllerName,
 	)
+	reconciler.routeStatusManager.eventRecorder = reconciler.eventRecorder
 	return reconciler
 }
 

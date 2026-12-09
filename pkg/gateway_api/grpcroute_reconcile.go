@@ -126,7 +126,11 @@ func (g *grpcrouteReconciler) updateStatus(ctx context.Context, original *gatewa
 	if cmp.Equal(oldStatus, newStatus, opts) {
 		return nil
 	}
-	return g.Client.Status().Update(ctx, new)
+	if err := g.Client.Status().Update(ctx, new); err != nil {
+		return err
+	}
+	g.eventRecorder.RouteAccepted(new, oldStatus.Parents, newStatus.Parents)
+	return nil
 }
 
 // we update the status when facing one error handle reconciliation

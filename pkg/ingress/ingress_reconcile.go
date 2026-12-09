@@ -168,6 +168,12 @@ func (r *ingressReconciler) createOrUpdateDolphinEnvoyConfig(ctx context.Context
 	if err != nil {
 		return fmt.Errorf("failed to create or update DolphinEnvoyConfig: %w", err)
 	}
+	switch result {
+	case controllerutil.OperationResultCreated:
+		r.eventRecorder.Normal(dec, "Created", "DolphinEnvoyConfig created")
+	case controllerutil.OperationResultUpdated:
+		r.eventRecorder.Normal(dec, "Updated", "DolphinEnvoyConfig updated")
+	}
 	r.logger.Debug("DolphinEnvoyConfig updated", "key", client.ObjectKeyFromObject(dec), "result", result)
 
 	return nil
@@ -330,6 +336,9 @@ func (r *ingressReconciler) tryDeletingResource(ctx context.Context, object clie
 	if err := r.client.Delete(ctx, object); err != nil {
 		return fmt.Errorf("failed to delete existing %T: %w", object, err)
 	}
+	if dec, ok := object.(*dolphinv1.DolphinEnvoyConfig); ok {
+		r.eventRecorder.Normal(dec, "Deleted", "DolphinEnvoyConfig deleted")
+	}
 
 	return nil
 }
@@ -393,6 +402,9 @@ func (r *ingressReconciler) createOrUpdateService(ctx context.Context, desiredSe
 		return fmt.Errorf("failed to create or update Service: %w", err)
 	}
 
+	if result == controllerutil.OperationResultCreated {
+		r.eventRecorder.Normal(svc, "ServiceCreated", "Service created for Ingress")
+	}
 	r.logger.Debug("Service updated", "key", client.ObjectKeyFromObject(svc), "result", result)
 
 	return nil

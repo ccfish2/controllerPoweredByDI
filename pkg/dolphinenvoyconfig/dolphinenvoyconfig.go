@@ -1,6 +1,7 @@
 package dolphinenvoyconfig
 
 import (
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/sirupsen/logrus"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -10,8 +11,9 @@ import (
 )
 
 type envoyconfigReconciler struct {
-	client client.Client
-	logger logrus.FieldLogger
+	client        client.Client
+	logger        logrus.FieldLogger
+	eventRecorder *events.Recorder
 
 	l7LoadBalancerAlg   string
 	l7LoadBalancerPorts []string
@@ -21,13 +23,12 @@ type envoyconfigReconciler struct {
 
 func newenvoyconfigReconciler(c client.Client, logger logrus.FieldLogger, defaultAlgorithm string, ports []string, maxRetries int, idleTimeoutSeconds int) *envoyconfigReconciler {
 	return &envoyconfigReconciler{
-		c,
-		logger,
-
-		defaultAlgorithm,
-		ports,
-		maxRetries,
-		idleTimeoutSeconds,
+		client:              c,
+		logger:              logger,
+		l7LoadBalancerAlg:   defaultAlgorithm,
+		l7LoadBalancerPorts: ports,
+		retries:             maxRetries,
+		maxIdleTimeout:      idleTimeoutSeconds,
 	}
 }
 

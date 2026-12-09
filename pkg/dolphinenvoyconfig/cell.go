@@ -2,6 +2,7 @@ package dolphinenvoyconfig
 
 import (
 	operatorOption "github.com/ccfish2/controllerPoweredByDI/option"
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/ccfish2/infra/pkg/hive/cell"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/pflag"
@@ -53,6 +54,7 @@ func registerl7LoadbalancerController(p l7loadbalancerParams) error {
 		10,
 		operatorOption.Config.ProxyIdleTimeoutSeconds,
 	)
+	reconciler.eventRecorder = events.New(p.CtrlRuntimeManager.GetEventRecorderFor("dolphin-envoyconfig-controller"))
 	if err := reconciler.SetupWithManager(p.CtrlRuntimeManager); err != nil {
 		return err
 	}

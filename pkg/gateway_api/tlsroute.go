@@ -3,6 +3,7 @@ package gateway_api
 import (
 	"context"
 
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/helpers"
 	"github.com/ccfish2/infra/pkg/logging/logfields"
 	"github.com/sirupsen/logrus"
@@ -20,13 +21,15 @@ import (
 
 type tlsrouteReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme        *runtime.Scheme
+	eventRecorder *events.Recorder
 }
 
 func newtlsrouteReconciler(mgr ctrl.Manager) *tlsrouteReconciler {
 	return &tlsrouteReconciler{
 		mgr.GetClient(),
 		mgr.GetScheme(),
+		events.New(mgr.GetEventRecorderFor("dolphin-tlsroute-controller")),
 	}
 }
 

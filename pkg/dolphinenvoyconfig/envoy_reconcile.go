@@ -109,6 +109,7 @@ func (r *envoyconfigReconciler) createOrUpdateDolphinEnvoyConfig(ctx context.Con
 		if err := r.client.Update(ctx, updated); err != nil {
 			return fmt.Errorf("failed to update DolphinEnvoyConfig for service: %w", err)
 		}
+		r.eventRecorder.Normal(updated, "Updated", "DolphinEnvoyConfig updated")
 
 		scopedLog.Debug("Updated DolphinEnvoyConfig for service")
 		return nil
@@ -118,6 +119,7 @@ func (r *envoyconfigReconciler) createOrUpdateDolphinEnvoyConfig(ctx context.Con
 	if err := r.client.Create(ctx, desired); err != nil {
 		return fmt.Errorf("failed to create DolphinEnvoyConfig for service: %w", err)
 	}
+	r.eventRecorder.Normal(desired, "Created", "DolphinEnvoyConfig created")
 
 	scopedLog.Debug("Created DolphinEnvoyConfig for service")
 	return nil
@@ -136,6 +138,7 @@ func (r *envoyconfigReconciler) deleteEnvoyConfig(ctx context.Context, svc *core
 	if err := r.client.Delete(ctx, &existing); err != nil {
 		return fmt.Errorf("failed to delete DolphinEnvoyConfig for service: %w", err)
 	}
+	r.eventRecorder.Normal(&existing, "Deleted", "DolphinEnvoyConfig deleted")
 
 	return nil
 }

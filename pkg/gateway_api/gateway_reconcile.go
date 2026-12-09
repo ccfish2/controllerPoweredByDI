@@ -1274,7 +1274,11 @@ func (r *gatewayReconciler) updateTCPRouteStatus(ctx context.Context, scopedLog 
 		return nil
 	}
 	scopedLog.Debug("Updating TCPRoute status", tcpRoute, types.NamespacedName{Name: original.Name, Namespace: original.Namespace})
-	return r.Client.Status().Update(ctx, new)
+	if err := r.Client.Status().Update(ctx, new); err != nil {
+		return err
+	}
+	r.eventRecorder.RouteAccepted(new, oldStatus.Parents, newStatus.Parents)
+	return nil
 }
 
 func (r *gatewayReconciler) updateUDPRouteStatus(ctx context.Context, scopedLog *slog.Logger, original *gatewayv1.UDPRoute, new *gatewayv1.UDPRoute) error {
@@ -1285,7 +1289,11 @@ func (r *gatewayReconciler) updateUDPRouteStatus(ctx context.Context, scopedLog 
 		return nil
 	}
 	scopedLog.Debug("Updating UDPRoute status", udpRoute, types.NamespacedName{Name: original.Name, Namespace: original.Namespace})
-	return r.Client.Status().Update(ctx, new)
+	if err := r.Client.Status().Update(ctx, new); err != nil {
+		return err
+	}
+	r.eventRecorder.RouteAccepted(new, oldStatus.Parents, newStatus.Parents)
+	return nil
 }
 
 func (r *gatewayReconciler) filterTCPRoutesByListener(ctx context.Context, gw *gatewayv1.Gateway, listener *gatewayv1.Listener, listenerSource *model.FullyQualifiedResource, routes []gatewayv1.TCPRoute, namespaceLabels helpers.NamespaceLabelIndex, attachedListenerSets ...gatewayv1.ListenerSet) []gatewayv1.TCPRoute {
@@ -1327,13 +1335,22 @@ func (r *gatewayReconciler) ensureEnvoyConfig(ctx context.Context, desired *dolp
 		return nil
 	}
 	dec := desired.DeepCopy()
-	_, err := controllerutil.CreateOrPatch(ctx, r.Client, dec, func() error {
+	result, err := controllerutil.CreateOrPatch(ctx, r.Client, dec, func() error {
 		dec.Spec = desired.Spec
 		dec.OwnerReferences = desired.OwnerReferences
 		setMergedLabelsAndAnnotations(dec, desired)
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	switch result {
+	case controllerutil.OperationResultCreated:
+		r.eventRecorder.Normal(dec, "Created", "DolphinEnvoyConfig created")
+	case controllerutil.OperationResultUpdated:
+		r.eventRecorder.Normal(dec, "Updated", "DolphinEnvoyConfig updated")
+	}
+	return nil
 }
 
 func (r *gatewayReconciler) ensureCiliumEnvoyConfig(ctx context.Context, desired *dolphinv1.DolphinEnvoyConfig) error {
@@ -1473,7 +1490,7 @@ func (r *gatewayReconciler) ensureService(ctx context.Context, desired *corev1.S
 	}
 
 	svc := desired.DeepCopy()
-	_, err = controllerutil.CreateOrPatch(ctx, r.Client, svc, func() error {
+	result, err := controllerutil.CreateOrPatch(ctx, r.Client, svc, func() error {
 		lbClass := desired.Spec.LoadBalancerClass
 		svc.Spec = desired.Spec
 		svc.OwnerReferences = desired.OwnerReferences
@@ -1481,6 +1498,9 @@ func (r *gatewayReconciler) ensureService(ctx context.Context, desired *corev1.S
 		svc.Spec.LoadBalancerClass = lbClass
 		return nil
 	})
+	if err == nil && result == controllerutil.OperationResultCreated {
+		r.eventRecorder.Normal(svc, "ServiceCreated", "Service created for Gateway")
+	}
 	return servicePortsChanged, err
 }
 
@@ -2296,7 +2316,11 @@ func (r *gatewayReconciler) updateStatus(ctx context.Context, original, modified
 	if cmp.Equal(oldStatus, newStatus, cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime")) {
 		return nil
 	}
-	return r.Client.Status().Update(ctx, modified)
+	if err := r.Client.Status().Update(ctx, modified); err != nil {
+		return err
+	}
+	r.eventRecorder.GatewayConditions(modified, oldStatus.Conditions, newStatus.Conditions)
+	return nil
 }
 
 func (r *gatewayReconciler) handleReconcileErrorWithStatus(ctx context.Context, reconcileErr error, original, modified *gatewayv1.Gateway) (ctrl.Result, error) {
@@ -2585,8 +2609,16 @@ func (r *gatewayReconciler) deleteEnvoyConfigs(ctx context.Context, gw *gatewayv
 	dec := &dolphinv1.DolphinEnvoyConfig{}
 	dec.Name = name
 	dec.Namespace = gw.Namespace
-	if err := r.Client.Delete(ctx, dec); err != nil && !k8serrors.IsNotFound(err) {
-		return fmt.Errorf("failed to delete DolphinEnvoyConfig: %w", err)
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(dec), dec); err != nil {
+		if !k8serrors.IsNotFound(err) {
+			return fmt.Errorf("failed to get DolphinEnvoyConfig before deletion: %w", err)
+		}
+	} else {
+		if err := r.Client.Delete(ctx, dec); err != nil && !k8serrors.IsNotFound(err) {
+			return fmt.Errorf("failed to delete DolphinEnvoyConfig: %w", err)
+		} else if err == nil {
+			r.eventRecorder.Normal(dec, "Deleted", "DolphinEnvoyConfig deleted")
+		}
 	}
 
 	cec := &unstructured.Unstructured{}

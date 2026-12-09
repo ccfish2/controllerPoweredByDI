@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/helpers"
 	"github.com/ccfish2/infra/pkg/logging/logfields"
 	"github.com/sirupsen/logrus"
@@ -43,7 +44,8 @@ type GRPCRouteRule struct {
 
 type grpcrouteReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme        *runtime.Scheme
+	eventRecorder *events.Recorder
 }
 
 func (g *GRPCRouteRule) GetBackendRefs() []gatewayv1.BackendRef {
@@ -178,8 +180,9 @@ func (g *GRPCRouteInput) GetListenerOwner(parent gatewayv1.ParentReference) (rou
 
 func newGRPCRouteReconciler(mgr ctrl.Manager) *grpcrouteReconciler {
 	return &grpcrouteReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:        mgr.GetClient(),
+		Scheme:        mgr.GetScheme(),
+		eventRecorder: events.New(mgr.GetEventRecorderFor("dolphin-grpcroute-controller")),
 	}
 }
 

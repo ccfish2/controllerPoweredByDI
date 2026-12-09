@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	helpers "github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/helpers"
 	routechecks "github.com/ccfish2/controllerPoweredByDI/pkg/gateway_api/routechecker"
 	"github.com/ccfish2/infra/pkg/logging/logfields"
@@ -27,6 +28,7 @@ type RoutesStsMgr struct {
 	tcpsupportedreason string
 	udpsupportedreason string
 	controllerName     string
+	eventRecorder      *events.Recorder
 }
 
 type RouteStatusInputs struct {
@@ -284,6 +286,7 @@ func (m *RoutesStsMgr) updateHTTPRouteStatus(
 	scopedLog.InfoContext(ctx, "Kubernetes HTTPRoute status update succeeded",
 		"route", routeKey,
 	)
+	m.eventRecorder.RouteAccepted(new, oldStatus.Parents, newStatus.Parents)
 
 	return nil
 }

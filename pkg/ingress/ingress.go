@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/ingress/annotations"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/model/translation"
 	ingressTranslation "github.com/ccfish2/controllerPoweredByDI/pkg/model/translation/ingress"
@@ -30,8 +31,9 @@ const (
 )
 
 type ingressReconciler struct {
-	logger *slog.Logger
-	client client.Client
+	logger        *slog.Logger
+	client        client.Client
+	eventRecorder *events.Recorder
 
 	maxRetries              int
 	enforcedHTTPS           bool

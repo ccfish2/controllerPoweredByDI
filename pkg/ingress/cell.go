@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/secretsync"
 	"github.com/ccfish2/infra/pkg/hive/cell"
 	"github.com/spf13/pflag"
@@ -89,6 +90,8 @@ func registerReconciler(params ingressParams) error {
 		params.IngCfg.IngressSecretsNamespace,
 		params.IngCfg.IngressDefaultSecretName,
 		operatorOption.Config.ProxyIdleTimeoutSeconds)
+	// Use the recorder owned by the controller-runtime manager.
+	reconciler.eventRecorder = events.New(params.Mgr.GetEventRecorderFor("dolphin-ingress-controller"))
 	// setup the reconciler with manager
 	if err := reconciler.SetupWithManager(params.Mgr); err != nil {
 		return fmt.Errorf("failed to setup with manager %v", err)
