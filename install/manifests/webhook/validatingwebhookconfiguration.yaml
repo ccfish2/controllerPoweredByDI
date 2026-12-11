@@ -9,10 +9,10 @@ webhooks:
   failurePolicy: Ignore        # switch to Fail once rollout is proven
   timeoutSeconds: 5
   clientConfig:
-    caBundle: __CA_BUNDLE__
+    caBundle: webhook-certs
     service:
-      namespace: __NAMESPACE__
-      name: __SERVICE__
+      namespace: dolphin
+      name: dolphin
       path: /validate-dolphin-io-v1-dolphinenvoyconfig
       port: 443
   rules:

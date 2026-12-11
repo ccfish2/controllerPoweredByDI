@@ -1,8 +1,8 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: __SERVICE__
-  namespace: __NAMESPACE__
+  name: dolphin
+  namespace: dolphin
 spec:
   selector:
     component: dolphin-operator      # matches the StatefulSet pod labels
