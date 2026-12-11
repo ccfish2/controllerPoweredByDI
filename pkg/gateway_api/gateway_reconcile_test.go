@@ -6,13 +6,16 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	// myself
+	"github.com/ccfish2/controllerPoweredByDI/pkg/events"
 	"github.com/ccfish2/controllerPoweredByDI/pkg/model"
+	dolphinv1 "github.com/ccfish2/infra/pkg/k8s/apis/dolphin.io/v1"
 )
 
 var gwFixture = []client.Object{
@@ -239,4 +242,105 @@ func Test_isKindAllowedGRPCRoute(t *testing.T) {
 	if isKindAllowed(listener, &gatewayv1.HTTPRoute{}) {
 		t.Fatal("HTTPRoute should not be allowed by a GRPCRoute-only listener")
 	}
+}
+
+func TestGatewayEnsureResourcesSetGatewayOwnerReference(t *testing.T) {
+	ctx := context.Background()
+	const namespace = "default"
+	gateway := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace,
+			Name:      "tls-gateway",
+			UID:       "gateway-uid",
+		},
+	}
+	controller := true
+	ownerReference := metav1.OwnerReference{
+		APIVersion: gatewayv1.GroupVersion.String(),
+		Kind:       "Gateway",
+		Name:       gateway.Name,
+		UID:        gateway.UID,
+		Controller: &controller,
+	}
+
+	// Seed existing resources without owner references. This exercises the
+	// update paths as well as ensuring that ownership is repaired on reconcile.
+	desiredService := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       namespace,
+			Name:            "dolphin-gateway-tls-gateway",
+			OwnerReferences: []metav1.OwnerReference{ownerReference},
+		},
+		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+	}
+	desiredDolphinConfig := &dolphinv1.DolphinEnvoyConfig{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       namespace,
+			Name:            "dolphin-gateway-tls-gateway",
+			OwnerReferences: []metav1.OwnerReference{ownerReference},
+		},
+	}
+	existingService := desiredService.DeepCopy()
+	existingService.OwnerReferences = nil
+	existingDolphinConfig := desiredDolphinConfig.DeepCopy()
+	existingDolphinConfig.OwnerReferences = nil
+	existingCiliumConfig := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cilium.io/v2",
+		"kind":       "CiliumEnvoyConfig",
+		"metadata": map[string]any{
+			"name":      desiredDolphinConfig.Name,
+			"namespace": namespace,
+		},
+		"spec": map[string]any{},
+	}}
+
+	c := fake.NewClientBuilder().
+		WithScheme(testScheme()).
+		WithObjects(existingService, existingDolphinConfig, existingCiliumConfig).
+		Build()
+	r := &gatewayReconciler{Client: c, eventRecorder: events.New(nil)}
+
+	if _, err := r.ensureService(ctx, desiredService); err != nil {
+		t.Fatalf("ensureService() error = %v", err)
+	}
+	if err := r.ensureEnvoyConfig(ctx, desiredDolphinConfig); err != nil {
+		t.Fatalf("ensureEnvoyConfig() error = %v", err)
+	}
+	if err := r.ensureCiliumEnvoyConfig(ctx, desiredDolphinConfig); err != nil {
+		t.Fatalf("ensureCiliumEnvoyConfig() error = %v", err)
+	}
+
+	assertGatewayOwner := func(obj metav1.Object, resource string) {
+		t.Helper()
+		refs := obj.GetOwnerReferences()
+		if len(refs) != 1 {
+			t.Fatalf("%s ownerReferences = %#v, want exactly one Gateway owner", resource, refs)
+		}
+		got := refs[0]
+		if got.APIVersion != ownerReference.APIVersion || got.Kind != ownerReference.Kind ||
+			got.Name != ownerReference.Name || got.UID != ownerReference.UID ||
+			got.Controller == nil || !*got.Controller {
+			t.Errorf("%s ownerReference = %#v, want %#v", resource, got, ownerReference)
+		}
+	}
+
+	service := &corev1.Service{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(desiredService), service); err != nil {
+		t.Fatalf("get Service: %v", err)
+	}
+	assertGatewayOwner(service, "Service")
+
+	dolphinConfig := &dolphinv1.DolphinEnvoyConfig{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(desiredDolphinConfig), dolphinConfig); err != nil {
+		t.Fatalf("get DolphinEnvoyConfig: %v", err)
+	}
+	assertGatewayOwner(dolphinConfig, "DolphinEnvoyConfig")
+
+	ciliumConfig := &unstructured.Unstructured{}
+	ciliumConfig.SetAPIVersion("cilium.io/v2")
+	ciliumConfig.SetKind("CiliumEnvoyConfig")
+	if err := c.Get(ctx, client.ObjectKeyFromObject(desiredDolphinConfig), ciliumConfig); err != nil {
+		t.Fatalf("get CiliumEnvoyConfig: %v", err)
+	}
+	assertGatewayOwner(ciliumConfig, "CiliumEnvoyConfig")
 }
