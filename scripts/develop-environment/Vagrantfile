@@ -1,0 +1,30 @@
+Vagrant.configure("2") do |config|
+  config.vm.define "cp" do |cp|
+    cp.vm.box = "starboard/ubuntu-arm64-20.04.5"
+    cp.vm.box_version = "20221120.20.40.0"
+    cp.vm.hostname = "cp"
+    cp.vm.network "private_network", ip: "192.168.56.101"
+    cp.vm.provision "shell",
+      name: "install-kubernetes-control-plane-and-flannel",
+      path: "install-cp-flannel.sh",
+      privileged: true
+  end
+
+  config.vm.define "dp" do |dp|
+    dp.vm.box = "starboard/ubuntu-arm64-20.04.5"
+    dp.vm.box_version = "20221120.20.40.0"
+    dp.vm.hostname = "dp"
+    dp.vm.network "private_network", ip: "192.168.56.111"
+    dp.vm.provision "shell",
+      name: "join-kubernetes-data-plane-and-flannel",
+      path: "install-dp-flannel.sh",
+      privileged: true,
+      # run this command 
+      export KUBEADM_JOIN_COMMAND="$(vagrant ssh cp -c 'sudo kubeadm token create --print-join-command' | tr -d '\r')"
+  end
+
+  config.vm.provider "vmware_desktop" do |vmware|
+    vmware.memory = 4096
+    vmware.cpus = 2
+  end
+end
