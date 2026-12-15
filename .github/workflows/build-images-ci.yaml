@@ -50,7 +50,7 @@ jobs:
           echo "KUBEBUILDER_ASSETS=$ASSETS" >> "$GITHUB_ENV"
 
       - name: Run controller tests
-        run: go test ./pkg/gateway_api/... -count=1 -v
+        run: go test ./operator/pkg/gateway_api/... -count=1 -v
 
   build-and-push-prs:
     if: |
