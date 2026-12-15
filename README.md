@@ -1,3 +1,13 @@
+# controllerPoweredByDI
+
+Repository layout:
+
+- `operator/` contains the Kubernetes operator, controllers, reconciliation logic, and operator-specific runtime components.
+- `shared/` contains reusable models and infrastructure helpers shared across applications.
+- `agent/` is reserved for the standalone network policy agent (Kubernetes NetworkPolicy and CiliumNetworkPolicy compilation with an initial iptables backend).
+
+The root `main.go` remains the operator entry point so existing `go build .` and container build flows continue to work.
+
 This is modern application leverage modern development pattern, multiple controllers developed using go.uber.org/dig, controller-runtime manager, reconcile function, reflection, viper
 
 - pkg is controller skeleton for network resources
