@@ -68,6 +68,13 @@ sed -e "s|__NAMESPACE__|${NAMESPACE}|g" -e "s|__SERVICE__|${SERVICE}|g" \
   "${MANIFEST_DIR}/service.yaml" | kubectl apply -f -
 
 # Applied last so the API server never calls a webhook that has no cert to serve.
+if [[ -z "${CA_BUNDLE:-}" ]]; then
+  echo "CA_BUNDLE is empty" >&2; exit 1
+fi
+if ! echo "${CA_BUNDLE}" | base64 -d | openssl x509 -noout >/dev/null 2>&1; then
+  echo "CA_BUNDLE is not a valid base64-encoded PEM certificate" >&2; exit 1
+fi
+
 echo ">> applying ValidatingWebhookConfiguration"
 sed -e "s|__NAMESPACE__|${NAMESPACE}|g" \
     -e "s|__SERVICE__|${SERVICE}|g" \
