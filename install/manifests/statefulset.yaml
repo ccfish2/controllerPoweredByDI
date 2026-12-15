@@ -33,7 +33,7 @@ spec:
         - name: quay-secret
       containers:
       - name: dolphin-operator
-        image: docker.io/jimin1/dolphin-operator-generic:adfbb46bfe40d6e0bc682ab997cb5400e371eb7e
+        image: docker.io/jimin1/dolphin-operator-generic:31a7de013157475943dbd824485188383ecce6cd
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 9953
