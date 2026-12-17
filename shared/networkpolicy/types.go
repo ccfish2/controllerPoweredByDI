@@ -1,0 +1,55 @@
+// Package networkpolicy contains the versioned controller-to-node policy contract.
+package networkpolicy
+
+import (
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const (
+	ProtocolVersion             = "v1alpha1"
+	MessageTypeNodePolicyConfig = "NodePolicyConfig"
+)
+
+// NodePolicyConfig is a complete desired-state snapshot for one node.
+// Revision is a deterministic content digest. The stream is ordered; reconnecting
+// agents receive a fresh snapshot rather than relying on an in-memory sequence.
+type NodePolicyConfig struct {
+	APIVersion string   `json:"apiVersion"`
+	Kind       string   `json:"kind"`
+	NodeName   string   `json:"nodeName"`
+	Revision   string   `json:"revision"`
+	Policies   []Policy `json:"policies"`
+}
+
+type Policy struct {
+	Namespace    string                                  `json:"namespace"`
+	Name         string                                  `json:"name"`
+	UID          string                                  `json:"uid,omitempty"`
+	Generation   int64                                   `json:"generation,omitempty"`
+	PodSelector  metav1.LabelSelector                    `json:"podSelector"`
+	PolicyTypes  []networkingv1.PolicyType               `json:"policyTypes,omitempty"`
+	Ingress      []networkingv1.NetworkPolicyIngressRule `json:"ingress,omitempty"`
+	Egress       []networkingv1.NetworkPolicyEgressRule  `json:"egress,omitempty"`
+	SelectedPods []PodReference                          `json:"selectedPods,omitempty"`
+}
+
+type PodReference struct {
+	Namespace string            `json:"namespace"`
+	Name      string            `json:"name"`
+	UID       string            `json:"uid,omitempty"`
+	PodIP     string            `json:"podIP,omitempty"`
+	PodIPs    []string          `json:"podIPs,omitempty"`
+	Labels    map[string]string `json:"labels,omitempty"`
+}
+
+// Message is the initial transport envelope. Payload is a typed NodePolicyConfig
+// encoded as protobuf Struct while the protocol is being reviewed. A generated
+// .proto contract can replace this representation without changing the policy model.
+type Message struct {
+	ProtocolVersion string `json:"protocolVersion"`
+	Type            string `json:"type"`
+	NodeName        string `json:"nodeName"`
+	Revision        string `json:"revision"`
+	Payload         any    `json:"payload"`
+}
