@@ -14,14 +14,21 @@ func EncodeConfig(config NodePolicyConfig) (*structpb.Struct, error) {
 	if config.NodeName == "" {
 		return nil, fmt.Errorf("nodeName is required")
 	}
+	if config.Revision == "" {
+		return nil, fmt.Errorf("revision is required")
+	}
 	if config.APIVersion == "" {
 		config.APIVersion = ProtocolVersion
+	} else if config.APIVersion != ProtocolVersion {
+		return nil, fmt.Errorf("unsupported config apiVersion %q", config.APIVersion)
 	}
 	if config.Kind == "" {
 		config.Kind = MessageTypeNodePolicyConfig
+	} else if config.Kind != MessageTypeNodePolicyConfig {
+		return nil, fmt.Errorf("unexpected config kind %q", config.Kind)
 	}
 	envelope := Message{ProtocolVersion: ProtocolVersion, Type: MessageTypeNodePolicyConfig,
-		NodeName: config.NodeName, Revision: config.Revision, Payload: config}
+		NodeName: config.NodeName, Revision: config.Revision, Payload: &config}
 	data, err := json.Marshal(envelope)
 	if err != nil {
 		return nil, fmt.Errorf("marshal policy envelope: %w", err)
@@ -34,6 +41,9 @@ func EncodeConfig(config NodePolicyConfig) (*structpb.Struct, error) {
 }
 
 func DecodeConfig(in *structpb.Struct) (NodePolicyConfig, error) {
+	if in == nil {
+		return NodePolicyConfig{}, fmt.Errorf("policy envelope is nil")
+	}
 	var envelope Message
 	data, err := protojson.Marshal(in)
 	if err != nil {
@@ -48,16 +58,18 @@ func DecodeConfig(in *structpb.Struct) (NodePolicyConfig, error) {
 	if envelope.Type != MessageTypeNodePolicyConfig {
 		return NodePolicyConfig{}, fmt.Errorf("unexpected message type %q", envelope.Type)
 	}
-	payload, err := json.Marshal(envelope.Payload)
-	if err != nil {
-		return NodePolicyConfig{}, fmt.Errorf("marshal policy payload: %w", err)
+	if envelope.NodeName == "" || envelope.Revision == "" {
+		return NodePolicyConfig{}, fmt.Errorf("nodeName and revision are required")
 	}
-	var config NodePolicyConfig
-	if err := json.Unmarshal(payload, &config); err != nil {
-		return NodePolicyConfig{}, fmt.Errorf("decode policy config: %w", err)
+	if envelope.Payload == nil {
+		return NodePolicyConfig{}, fmt.Errorf("policy payload is required")
 	}
+	config := *envelope.Payload
 	if config.NodeName != envelope.NodeName || config.Revision != envelope.Revision {
 		return NodePolicyConfig{}, fmt.Errorf("envelope and payload metadata do not match")
+	}
+	if config.APIVersion != ProtocolVersion || config.Kind != MessageTypeNodePolicyConfig {
+		return NodePolicyConfig{}, fmt.Errorf("unexpected policy payload apiVersion/kind %q/%q", config.APIVersion, config.Kind)
 	}
 	return config, nil
 }

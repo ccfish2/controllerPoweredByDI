@@ -25,7 +25,10 @@ platform="${3}"
 output="${4}"
 builder="${5}"
 shift 5
-registries=("${@}")
+registries=()
+if [ "$#" -gt 0 ] ; then
+  registries=("${@}")
+fi
 
 local_build="false"
 push_build="false"
@@ -48,8 +51,17 @@ case "${output}" in
     ;;
 esac
 
-if [ ! -f "${image_dir}/Dockerfile" ] ; then
-  echo "ERROR: Dockerfile not found: ${image_dir}/Dockerfile" >&2
+dockerfile="${image_dir}/Dockerfile"
+if [ "${image_name}" = "dolphin-node-agent" ] ; then
+  dockerfile="${image_dir}/Dockerfile.node-agent"
+  if [ "${with_root_context}" != "true" ] ; then
+    echo "ERROR: dolphin-node-agent image builds require ROOT_CONTEXT=true" >&2
+    exit 1
+  fi
+fi
+
+if [ ! -f "${dockerfile}" ] ; then
+  echo "ERROR: Dockerfile not found: ${dockerfile}" >&2
   exit 1
 fi
 
@@ -135,7 +147,7 @@ run_buildx() {
     "--platform=${platform}"
     "--builder=${builder}"
     "--target=release"
-    "--file=${image_dir}/Dockerfile"
+    "--file=${dockerfile}"
   )
   if [ "${with_root_context}" = "false" ] ; then
     build_args+=("${image_dir}")

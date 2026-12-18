@@ -29,4 +29,4 @@ dp-join.env
 # information for Eclipse / Flash Builder.
 
 # Built node enforcement binary
-node-agent
+/node-agent

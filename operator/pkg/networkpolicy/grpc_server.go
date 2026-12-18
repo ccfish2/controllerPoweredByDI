@@ -16,13 +16,20 @@ import (
 // currently connected agent. A reconnect therefore receives current desired
 // state rather than depending on replaying every intermediate update.
 type StreamHub struct {
-	mu      sync.RWMutex
-	clients map[string]chan *structpb.Struct
-	latest  map[string]*structpb.Struct
+	mu              sync.RWMutex
+	clients         map[string]chan *structpb.Struct
+	latest          map[string]*structpb.Struct
+	latestRevisions map[string]string
+	statuses        map[string]sharednp.AgentStatusMessage
 }
 
 func NewStreamHub() *StreamHub {
-	return &StreamHub{clients: map[string]chan *structpb.Struct{}, latest: map[string]*structpb.Struct{}}
+	return &StreamHub{
+		clients:         map[string]chan *structpb.Struct{},
+		latest:          map[string]*structpb.Struct{},
+		latestRevisions: map[string]string{},
+		statuses:        map[string]sharednp.AgentStatusMessage{},
+	}
 }
 
 func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfig) error {
@@ -33,6 +40,7 @@ func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfi
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.latest[config.NodeName] = wire
+	h.latestRevisions[config.NodeName] = config.Revision
 	if queue := h.clients[config.NodeName]; queue != nil {
 		// Full snapshots are replaceable: if the queue is full, discard the
 		// stale snapshot and enqueue the newest revision.
@@ -50,6 +58,50 @@ func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfi
 		}
 	}
 	return ctx.Err()
+}
+
+// NodeAgentStatus describes the desired revision and the latest agent ACK.
+type NodeAgentStatus struct {
+	NodeName           string
+	DesiredRevision    string
+	AppliedRevision    string
+	HasAcknowledgement bool
+	Applied            bool
+	InSync             bool
+	Connected          bool
+	Message            string
+}
+
+// StatusForNode returns in-memory status for a connected or known node.
+func (h *StreamHub) StatusForNode(nodeName string) (NodeAgentStatus, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	status, ok := h.statuses[nodeName]
+	desiredRevision, hasDesired := h.latestRevisions[nodeName]
+	connected := h.clients[nodeName] != nil
+	if !ok && !hasDesired && !connected {
+		return NodeAgentStatus{}, false
+	}
+	return NodeAgentStatus{
+		NodeName:           nodeName,
+		DesiredRevision:    desiredRevision,
+		AppliedRevision:    status.Revision,
+		HasAcknowledgement: ok,
+		Applied:            status.Applied,
+		InSync:             ok && status.Applied && status.Revision == desiredRevision,
+		Connected:          connected,
+		Message:            status.Message,
+	}, true
+}
+
+func (h *StreamHub) recordStatus(status sharednp.AgentStatusMessage) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.latestRevisions[status.NodeName] != status.Revision {
+		return false
+	}
+	h.statuses[status.NodeName] = status
+	return true
 }
 
 func (h *StreamHub) register(node string) (<-chan *structpb.Struct, func()) {
@@ -75,6 +127,9 @@ func (h *StreamHub) register(node string) (<-chan *structpb.Struct, func()) {
 type ControlServer struct{ Hub *StreamHub }
 
 func (s *ControlServer) Connect(stream grpc.ServerStream) error {
+	if s.Hub == nil {
+		return fmt.Errorf("stream hub is required")
+	}
 	hello := &structpb.Struct{}
 	if err := stream.RecvMsg(hello); err != nil {
 		return fmt.Errorf("receive agent hello: %w", err)
@@ -95,17 +150,25 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) error {
 				incoming <- err
 				return
 			}
-			fields := message.AsMap()
-			if fields["protocolVersion"] != sharednp.ProtocolVersion || fields["nodeName"] != nodeName {
-				incoming <- fmt.Errorf("invalid status envelope from node %s", nodeName)
+			status, err := sharednp.ParseAgentStatus(message)
+			if err != nil {
+				incoming <- fmt.Errorf("invalid status from node %s: %w", nodeName, err)
 				return
 			}
-			if fields["type"] == sharednp.MessageTypeAgentStatus {
-				logrus.WithFields(logrus.Fields{
-					"node": fields["nodeName"], "revision": fields["revision"],
-					"applied": fields["applied"], "message": fields["message"],
-				}).Info("node agent reported policy reconciliation status")
+			if status.NodeName != nodeName {
+				incoming <- fmt.Errorf("status node %q does not match connected node %q", status.NodeName, nodeName)
+				return
 			}
+			if !s.Hub.recordStatus(status) {
+				logrus.WithFields(logrus.Fields{
+					"node": status.NodeName, "revision": status.Revision,
+				}).Debug("ignoring stale node agent policy status")
+				continue
+			}
+			logrus.WithFields(logrus.Fields{
+				"node": status.NodeName, "revision": status.Revision,
+				"applied": status.Applied, "message": status.Message,
+			}).Info("node agent reported policy reconciliation status")
 		}
 	}()
 
