@@ -8,8 +8,9 @@ MAKER_IMAGE="${MAKER_IMAGE:-quay.io/ccfish2/image-maker:7de7f1c855ce063bdbe57fdf
 
 with_root_context="${ROOT_CONTEXT:-false}"
 
-if [ "$#" -lt 6 ] ; then
-  echo "$0 supports minimum 6 argument"
+if [ "$#" -lt 5 ] ; then
+  echo "Usage: $0 IMAGE_NAME IMAGE_DIR PLATFORM OUTPUT BUILDER [REGISTRY ...]"
+  echo "Use OUTPUT=local to load the image into the local Docker daemon."
   exit 1
 fi
 
@@ -29,6 +30,15 @@ builder="${5}"
 shift 5
 
 registries=("${@}")
+local_build="false"
+if [ "${output}" = "local" ] ; then
+  local_build="true"
+  output=""
+  if [ "${#registries[@]}" -ne 0 ] ; then
+    echo "Do not specify registries when OUTPUT=local"
+    exit 1
+  fi
+fi
 
 if [ "${with_root_context}" = "false" ] ; then
   image_tag="$("${script_dir}/make-image-tag.sh" "${image_dir}")"
@@ -37,9 +47,17 @@ else
 fi
 
 tag_args=()
-for registry in "${registries[@]}" ; do
-  tag_args+=(--tag "${registry}/${image_name}:${image_tag}")
-done
+if [ "${local_build}" = "true" ] ; then
+  tag_args+=(--tag "${image_name}:${image_tag}")
+else
+  if [ "${#registries[@]}" -eq 0 ] ; then
+    echo "At least one registry is required unless OUTPUT=local"
+    exit 1
+  fi
+  for registry in "${registries[@]}" ; do
+    tag_args+=(--tag "${registry}/${image_name}:${image_tag}")
+  done
+fi
 
 check_image_tag() {
   if [ -n "${MAKER_CONTAINER+x}" ] ; then
@@ -60,6 +78,12 @@ check_registries() {
 }
 
 do_build="${FORCE:-false}"
+
+# Local builds should always rebuild and load the result, rather than checking
+# whether the same Git-derived tag happens to exist in a remote registry.
+if [ "${local_build}" = "true" ] ; then
+  do_build="true"
+fi
 
 if [ "${do_build}" = "true" ] ; then
   echo "will force-build ${image_name}:${image_tag} without checking the registries"
@@ -102,11 +126,24 @@ run_buildx() {
     build_args+=("${root_dir}")
   fi
   if [ "${do_test}" = "true" ] ; then
-    if ! docker buildx build --target=test "${build_args[@]}" ; then
+    test_args=("${build_args[@]}")
+    for i in "${!test_args[@]}" ; do
+      if [ "${test_args[$i]}" = "--target=release" ] ; then
+        test_args[$i]="--target=test"
+        break
+      fi
+    done
+    if ! docker buildx build "${test_args[@]}" ; then
       exit 1
     fi
   fi
-  docker buildx build --output="${output}" "${tag_args[@]}" "${build_args[@]}"
+
+  if [ "${local_build}" = "true" ] ; then
+    # The Docker exporter (--load) supports a single target platform.
+    docker buildx build --load "${tag_args[@]}" "${build_args[@]}"
+  else
+    docker buildx build --output="${output}" "${tag_args[@]}" "${build_args[@]}"
+  fi
 }
 
 if [ "${do_build}" = "true" ] ; then

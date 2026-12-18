@@ -12,8 +12,8 @@ import (
 )
 
 type Config struct {
-	Enabled     bool
-	GRPCAddress string
+	Enabled     bool   `mapstructure:"enable-network-policy-controller"`
+	GRPCAddress string `mapstructure:"network-policy-agent-listen-address"`
 }
 
 func (c Config) Flags(flags *pflag.FlagSet) {
