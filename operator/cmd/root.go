@@ -37,6 +37,7 @@ import (
 	gatewayapi "github.com/ccfish2/controllerPoweredByDI/operator/pkg/gateway_api"
 	"github.com/ccfish2/controllerPoweredByDI/operator/pkg/ingress"
 	"github.com/ccfish2/controllerPoweredByDI/operator/pkg/libipam"
+	networkpolicy "github.com/ccfish2/controllerPoweredByDI/operator/pkg/networkpolicy"
 	"github.com/ccfish2/controllerPoweredByDI/operator/pkg/secretsync"
 	"github.com/ccfish2/controllerPoweredByDI/operator/pkg/webhook"
 
@@ -184,6 +185,7 @@ var (
 
 			endpointgc.Cell,
 			controllerruntime.Cell,
+			networkpolicy.Cell,
 
 			gatewayapi.Cell,
 			ingress.Cell,

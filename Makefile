@@ -1,67 +1,75 @@
+.DEFAULT_GOAL := build
 ROOT_DIR := $(shell dirname "$(realpath $(lastword $(MAKEFILE_LIST)))")
-
 include Makefile.defs
 
-TARGETS := dolphin-operator dolphin-operator-generic dolphin-operator-aws dolphin-operator-azure
-.PHONY: all $(TARGETS) clean install docker-operator-image-generic
-build: $(TARGETS)
+OPERATOR_TARGETS := dolphin-operator dolphin-operator-generic dolphin-operator-aws dolphin-operator-azure
+TARGETS := $(OPERATOR_TARGETS) node-agent
+.PHONY: all build $(TARGETS) clean install install-generic install-aws install-azure docker-operator-image-generic docker-node-agent-image docker-image-generic
+
+all: build
+
+build: dolphin-operator node-agent
+
 
 IMAGE_REPOSITORY ?= docker.io/jimin1/dolphin-operator-generic
 IMAGE_TAG ?= latest
+NODE_AGENT_IMAGE_REPOSITORY ?= docker.io/jimin1/dolphin-node-agent
+NODE_AGENT_IMAGE_TAG ?= $(IMAGE_TAG)
 
-docker-operator-image-generic: dolphin-operator-generic
-	@echo "Building Docker image for dolphin-operator-generic"
-	docker buildx build --platform=linux/amd64,linux/arm64 \
+PLATFORMS ?= linux/amd64,linux/arm64
+
+.PHONY: docker-image-multiarch docker-node-agent-image-multiarch
+
+docker-image-multiarch: dolphin-operator-generic
+	docker buildx build \
+		--platform $(PLATFORMS) \
+		-f images/Dockerfile \
 		-t $(IMAGE_REPOSITORY):$(IMAGE_TAG) \
-		-t $(IMAGE_REPOSITORY):latest \
-		-f ./images/Dockerfile --push .
+		--push .
 
-dolphin-operator-generic:
-	@echo "Running go build -o dolphin-operator-generic with GO_TAGS_FLAGS=ipam_provider_operator"
-	go build -tags "ipam_provider_operator" -o dolphin-operator-generic .
+docker-node-agent-image-multiarch: node-agent
+	docker buildx build \
+		--platform $(PLATFORMS) \
+		-f images/Dockerfile.node-agent \
+		-t $(NODE_AGENT_IMAGE_REPOSITORY):$(NODE_AGENT_IMAGE_TAG) \
+		--push .
 
+# Existing provider variants remain available as explicit targets.
 dolphin-operator: GO_TAGS_FLAGS+=ipam_provider_aws,ipam_provider_azure,ipam_provider_operator
 dolphin-operator-generic: GO_TAGS_FLAGS+=ipam_provider_operator
 dolphin-operator-aws: GO_TAGS_FLAGS+=ipam_provider_aws
 dolphin-operator-azure: GO_TAGS_FLAGS+=ipam_provider_azure
 
-$(TARGETS):
-	@echo "Running go build -o $@ with GO_TAGS_FLAGS=$(GO_TAGS_FLAGS)"
-	go build -race 	-tags "$(GO_TAGS_FLAGS)" -o $@ .
+$(OPERATOR_TARGETS):
+	@echo "Building $@ with GO_TAGS_FLAGS=$(GO_TAGS_FLAGS)"
+	go build -race -tags "$(GO_TAGS_FLAGS)" -o $@ .
 
-$(TARGET):
-	@$(ECHO_GO)
-	$(QUIET)$(GO_BUILD) -o $@
+node-agent:
+	@echo "Building node-agent (nodeagent + nftables + proxy manager)"
+	CGO_ENABLED=0 go build -o $@ ./cmd/node-agent
+
+docker-operator-image-generic: docker-image-multiarch
+
+docker-node-agent-image: docker-node-agent-image-multiarch
+
+docker-image-generic: docker-image-multiarch
 
 clean:
-	@$(ECHO_CLEAN)
-	$(QUIET)rm -f $(TARGETS)
+	rm -f $(TARGETS)
 	$(GO) clean $(GOCLEAN)
 
-install:
-	$(QUIET)$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
-	$(foreach target,$(TARGETS), $(QUIET)$(INSTALL) -m 0755 $(target) $(DESTDIR)$(BINDIR);)
-
-install-generic:
-	$(QUIET)$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
-	$(QUIET)$(INSTALL) -m 0755 dolphin-operator-generic $(DESTDIR)$(BINDIR)
-
-install-aws:
-	$(QUIET)$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
-	$(QUIET)$(INSTALL) -m 0755 dolphin-operator-aws $(DESTDIR)$(BINDIR)
-
-install-azure:
-	$(QUIET)$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
-	$(QUIET)$(INSTALL) -m 0755 dolphin-operator-azure $(DESTDIR)$(BINDIR)
-
-# Docker image build (from image/Makefile)
-docker-image-generic:
-	$(MAKE) -C image docker-image-generic
-
-clean:
-	@echo "Cleaning up"
-	rm -f $(TARGETS)
-
-install:
+install: $(TARGETS)
 	$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
 	$(foreach target,$(TARGETS), $(INSTALL) -m 0755 $(target) $(DESTDIR)$(BINDIR);)
+
+install-generic: dolphin-operator-generic
+	$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
+	$(INSTALL) -m 0755 dolphin-operator-generic $(DESTDIR)$(BINDIR)
+
+install-aws: dolphin-operator-aws
+	$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
+	$(INSTALL) -m 0755 dolphin-operator-aws $(DESTDIR)$(BINDIR)
+
+install-azure: dolphin-operator-azure
+	$(INSTALL) -m 0755 -d $(DESTDIR)$(BINDIR)
+	$(INSTALL) -m 0755 dolphin-operator-azure $(DESTDIR)$(BINDIR)
