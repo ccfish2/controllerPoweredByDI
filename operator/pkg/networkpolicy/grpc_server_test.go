@@ -48,4 +48,49 @@ func TestNodeAgentBidirectionalStreamReceivesLatestSnapshot(t *testing.T) {
 	status, err := sharednp.NewAgentStatus("worker-a", "rev-1", true, "applied")
 	require.NoError(t, err)
 	require.NoError(t, stream.SendMsg(status))
+	require.Eventually(t, func() bool {
+		got, ok := hub.StatusForNode("worker-a")
+		return ok && got.Applied && got.InSync && got.AppliedRevision == "rev-1"
+	}, time.Second, 10*time.Millisecond)
+}
+
+func TestStreamHubTracksLatestAcknowledgement(t *testing.T) {
+	hub := NewStreamHub()
+	ctx := context.Background()
+
+	require.NoError(t, hub.Publish(ctx, sharednp.NodePolicyConfig{NodeName: "worker-a", Revision: "rev-1"}))
+	require.True(t, hub.recordStatus(sharednp.AgentStatusMessage{
+		NodeName: "worker-a", Revision: "rev-1", Applied: true,
+	}))
+	status, ok := hub.StatusForNode("worker-a")
+	require.True(t, ok)
+	require.True(t, status.HasAcknowledgement)
+	require.True(t, status.InSync)
+
+	require.NoError(t, hub.Publish(ctx, sharednp.NodePolicyConfig{NodeName: "worker-a", Revision: "rev-2"}))
+	status, ok = hub.StatusForNode("worker-a")
+	require.True(t, ok)
+	require.Equal(t, "rev-2", status.DesiredRevision)
+	require.Equal(t, "rev-1", status.AppliedRevision)
+	require.False(t, status.InSync)
+
+	require.False(t, hub.recordStatus(sharednp.AgentStatusMessage{
+		NodeName: "worker-a", Revision: "rev-1", Applied: false, Message: "stale failure",
+	}))
+	require.True(t, hub.recordStatus(sharednp.AgentStatusMessage{
+		NodeName: "worker-a", Revision: "rev-2", Applied: false, Message: "nftables failed",
+	}))
+	status, ok = hub.StatusForNode("worker-a")
+	require.True(t, ok)
+	require.False(t, status.Applied)
+	require.False(t, status.InSync)
+	require.Equal(t, "nftables failed", status.Message)
+
+	require.True(t, hub.recordStatus(sharednp.AgentStatusMessage{
+		NodeName: "worker-a", Revision: "rev-2", Applied: true,
+	}))
+	status, ok = hub.StatusForNode("worker-a")
+	require.True(t, ok)
+	require.True(t, status.InSync)
+	require.Equal(t, "rev-2", status.AppliedRevision)
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
+	networkingv1 "k8s.io/api/networking/v1"
 )
 
 const TableName = "dolphin_np"
@@ -75,11 +76,10 @@ func (m *Manager) Apply(ctx context.Context, config sharednp.NodePolicyConfig) e
 	return nil
 }
 
-// Compile currently implements the first testable semantic slice: default-deny
-// ingress (a NetworkPolicy selecting pods with ingress isolation and no allow
-// rules). Unsupported ingress allow rules and egress isolation fail closed.
+// Compile currently implements default-deny ingress and an explicit allow-all
+// ingress rule. Other ingress allow rules and egress isolation fail closed.
 func Compile(config sharednp.NodePolicyConfig) (string, error) {
-	var ips []string
+	var deniedIPs, allowAllIPs []string
 	for _, policy := range config.Policies {
 		types := policy.PolicyTypes
 		ingressIsolated := len(types) == 0 // Kubernetes defaults omitted policyTypes to Ingress.
@@ -91,22 +91,33 @@ func Compile(config sharednp.NodePolicyConfig) (string, error) {
 				ingressIsolated = true
 			}
 		}
-		if ingressIsolated && len(policy.Ingress) > 0 {
-			return "", fmt.Errorf("ingress allow-rule compilation is not implemented (%s/%s)", policy.Namespace, policy.Name)
-		}
 		if !ingressIsolated {
 			continue
 		}
-		for _, pod := range policy.SelectedPods {
-			for _, rawIP := range append([]string{pod.PodIP}, pod.PodIPs...) {
-				if parsed := net.ParseIP(rawIP); parsed != nil {
-					ips = append(ips, parsed.String())
-				}
+		podIPs := selectedPodIPs(policy.SelectedPods)
+		if len(policy.Ingress) > 0 {
+			if !hasAllowAllIngress(policy.Ingress) {
+				return "", fmt.Errorf("ingress allow-rule compilation is not implemented (%s/%s)", policy.Namespace, policy.Name)
 			}
+			allowAllIPs = append(allowAllIPs, podIPs...)
+			continue
+		}
+		deniedIPs = append(deniedIPs, podIPs...)
+	}
+	sort.Strings(allowAllIPs)
+	allowAllIPs = unique(allowAllIPs)
+	allowed := make(map[string]struct{}, len(allowAllIPs))
+	for _, ip := range allowAllIPs {
+		allowed[ip] = struct{}{}
+	}
+	sort.Strings(deniedIPs)
+	deniedIPs = unique(deniedIPs)
+	var ips []string
+	for _, ip := range deniedIPs {
+		if _, ok := allowed[ip]; !ok {
+			ips = append(ips, ip)
 		}
 	}
-	sort.Strings(ips)
-	ips = unique(ips)
 	var b strings.Builder
 	b.WriteString("flush chain inet " + TableName + " forward\n")
 	if len(ips) == 0 {
@@ -121,6 +132,27 @@ func Compile(config sharednp.NodePolicyConfig) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+func selectedPodIPs(pods []sharednp.PodReference) []string {
+	var ips []string
+	for _, pod := range pods {
+		for _, rawIP := range append([]string{pod.PodIP}, pod.PodIPs...) {
+			if parsed := net.ParseIP(rawIP); parsed != nil {
+				ips = append(ips, parsed.String())
+			}
+		}
+	}
+	return ips
+}
+
+func hasAllowAllIngress(rules []networkingv1.NetworkPolicyIngressRule) bool {
+	for _, rule := range rules {
+		if len(rule.From) == 0 && len(rule.Ports) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func unique(values []string) []string {

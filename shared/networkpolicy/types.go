@@ -43,13 +43,19 @@ type PodReference struct {
 	Labels    map[string]string `json:"labels,omitempty"`
 }
 
-// Message is the initial transport envelope. Payload is a typed NodePolicyConfig
-// encoded as protobuf Struct while the protocol is being reviewed. A generated
-// .proto contract can replace this representation without changing the policy model.
+// Message is the v1alpha1 policy snapshot envelope encoded as protobuf Struct.
 type Message struct {
-	ProtocolVersion string `json:"protocolVersion"`
-	Type            string `json:"type"`
-	NodeName        string `json:"nodeName"`
-	Revision        string `json:"revision"`
-	Payload         any    `json:"payload"`
+	ProtocolVersion string            `json:"protocolVersion"`
+	Type            string            `json:"type"`
+	NodeName        string            `json:"nodeName"`
+	Revision        string            `json:"revision"`
+	Payload         *NodePolicyConfig `json:"payload,omitempty"`
+}
+
+// AgentStatusMessage acknowledges whether the agent applied a complete snapshot.
+type AgentStatusMessage struct {
+	NodeName string
+	Revision string
+	Applied  bool
+	Message  string
 }
