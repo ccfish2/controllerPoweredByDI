@@ -10,7 +10,7 @@ kubectl -n $NS wait --for=condition=Available deployment/nginx --timeout=60s
 kubectl -n $NSTEST run netshoot --image=nicolaka/netshoot --command -- sleep infinity
 kubectl -n $NSTEST wait --for=condition=Ready pod/netshoot --timeout=60s
 
-URL=http://nginx.${NS}.svc.cluster.local
+URL=http://nginx.${NS}
 
 # Baseline: expect 200
 kubectl -n $NSTEST exec netshoot -- curl -sS -m 5 -o /dev/null -w "%{http_code}\n" $URL
