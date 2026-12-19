@@ -3,10 +3,12 @@ package networkpolicy
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -14,7 +16,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	metricserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -36,6 +40,61 @@ func (p *recordingPublisher) Publish(ctx context.Context, cfg sharednp.NodePolic
 	return nil
 }
 
+func TestReconcileLogsNetworkPolicyMetadata(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, networkingv1.AddToScheme(scheme))
+
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-debug-test"}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-debug"}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace.Name,
+			Name:      "selected",
+			Labels:    map[string]string{"app": "selected"},
+		},
+		Spec: corev1.PodSpec{NodeName: node.Name},
+	}
+	policy := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       namespace.Name,
+			Name:            "debug-policy",
+			Generation:      7,
+			ResourceVersion: "rv-7",
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "selected"}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		},
+	}
+	apiClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, node, pod, policy).Build()
+
+	var logLines []string
+	logger := funcr.New(func(prefix, args string) {
+		logLines = append(logLines, prefix+args)
+	}, funcr.Options{Verbosity: 1})
+	ctx := ctrlLog.IntoContext(context.Background(), logger)
+	reconciler := &Reconciler{
+		Client:    apiClient,
+		Publisher: &recordingPublisher{configs: make(chan sharednp.NodePolicyConfig, 1)},
+	}
+
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(policy)})
+	require.NoError(t, err)
+
+	logOutput := strings.Join(logLines, "\n")
+	require.Contains(t, logOutput, "NetworkPolicy reconciliation started")
+	require.Contains(t, logOutput, "NetworkPolicy observed in cache")
+	require.Contains(t, logOutput, "NetworkPolicy reconciliation completed")
+	require.Contains(t, logOutput, namespace.Name)
+	require.Contains(t, logOutput, policy.Name)
+	require.Contains(t, logOutput, "generation")
+	require.Contains(t, logOutput, "7")
+	require.Contains(t, logOutput, "resourceVersion")
+	require.Contains(t, logOutput, "rv-7")
+	require.Contains(t, logOutput, "success")
+}
+
 // This is an API-server-backed integration test: the manager watches real
 // NetworkPolicy/Pod events, the reconciler compiles the node snapshot, and the
 // publisher output is round-tripped through the controller/agent wire codec.
@@ -49,6 +108,14 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
 
+	var registrationLogs []string
+	testLogger := funcr.New(func(prefix, args string) {
+		registrationLogs = append(registrationLogs, prefix+args)
+	}, funcr.Options{Verbosity: 1})
+	previousLogger := ctrlLog.Log
+	ctrl.SetLogger(testLogger)
+	t.Cleanup(func() { ctrl.SetLogger(previousLogger) })
+
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, networkingv1.AddToScheme(scheme))
@@ -59,6 +126,7 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	defer cancel()
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
+		Logger:                 testLogger,
 		Metrics:                metricserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 	})
@@ -66,6 +134,11 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	publisher := &recordingPublisher{configs: make(chan sharednp.NodePolicyConfig, 16), hub: NewStreamHub()}
 	reconciler := &Reconciler{Client: mgr.GetClient(), Publisher: publisher}
 	require.NoError(t, reconciler.SetupWithManager(mgr))
+	registrationOutput := strings.Join(registrationLogs, "\n")
+	require.Contains(t, registrationOutput, "NetworkPolicy watch registered")
+	require.Contains(t, registrationOutput, networkingv1.SchemeGroupVersion.String())
+	require.Contains(t, registrationOutput, "NetworkPolicy")
+	require.Contains(t, registrationOutput, "v1/Pod")
 
 	managerCtx, stopManager := context.WithCancel(ctx)
 	managerErr := make(chan error, 1)
@@ -115,6 +188,7 @@ received:
 	require.NotEmpty(t, got.Revision)
 	require.Len(t, got.Policies, 1)
 	require.Equal(t, policy.Name, got.Policies[0].Name)
+	require.Equal(t, int64(1), got.Policies[0].Generation)
 	require.Equal(t, map[string]string{"app": "client"}, got.Policies[0].PodSelector.MatchLabels)
 	require.Len(t, got.Policies[0].SelectedPods, 1)
 	require.Equal(t, "client", got.Policies[0].SelectedPods[0].Name)

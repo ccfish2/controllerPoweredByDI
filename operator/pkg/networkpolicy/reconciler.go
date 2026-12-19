@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -28,11 +29,31 @@ type Reconciler struct {
 // deliberately simple and correct for the first vertical slice, but costs
 // O(policies + pods + nodes) per event. Before large-cluster rollout, replace
 // this with indexed per-namespace/per-node compilation and a coalescing workqueue.
-func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
+	logger := ctrlLog.FromContext(ctx)
+	if req.Name != "" {
+		logger = logger.WithValues("namespace", req.Namespace, "name", req.Name)
+	}
+	logger.V(1).Info("NetworkPolicy reconciliation started")
+
+	policyCount, nodeCount := 0, 0
+	defer func() {
+		if reconcileErr != nil {
+			logger.Error(reconcileErr, "NetworkPolicy reconciliation failed", "outcome", "error")
+			return
+		}
+		logger.V(1).Info("NetworkPolicy reconciliation completed",
+			"outcome", "success",
+			"policy_count", policyCount,
+			"node_count", nodeCount,
+		)
+	}()
+
 	var policies networkingv1.NetworkPolicyList
 	if err := r.Client.List(ctx, &policies); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list NetworkPolicies: %w", err)
 	}
+	policyCount = len(policies.Items)
 	var pods corev1.PodList
 	if err := r.Client.List(ctx, &pods); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list Pods: %w", err)
@@ -59,13 +80,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 		nodeNames = append(nodeNames, node)
 	}
 	sort.Strings(nodeNames)
+	nodeCount = len(nodeNames)
 
 	byNode := make(map[string]map[string]*sharednp.Policy, len(nodeNames))
 	for _, node := range nodeNames {
 		byNode[node] = make(map[string]*sharednp.Policy)
 	}
+	triggerFound := false
 	for i := range policies.Items {
 		policy := &policies.Items[i]
+		if policy.Namespace == req.Namespace && policy.Name == req.Name && req.Name != "" {
+			logger.V(1).Info("NetworkPolicy observed in cache",
+				"namespace", policy.Namespace,
+				"name", policy.Name,
+				"generation", policy.Generation,
+				"resourceVersion", policy.ResourceVersion,
+			)
+			triggerFound = true
+		}
 		selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("invalid selector for %s/%s: %w", policy.Namespace, policy.Name, err)
@@ -92,6 +124,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 			}
 			compiled.SelectedPods = append(compiled.SelectedPods, podRef)
 		}
+	}
+	if req.Name != "" && !triggerFound {
+		logger.V(1).Info("NetworkPolicy request no longer present in cache",
+			"outcome", "deleted_or_stale",
+		)
 	}
 
 	for _, node := range nodeNames {
@@ -126,7 +163,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&networkingv1.NetworkPolicy{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -143,5 +180,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 				// scheduling/label changes once at least one policy exists there.
 				return requests
 			})).
-		Complete(r)
+		Complete(r); err != nil {
+		return err
+	}
+
+	ctrlLog.Log.WithName("networkpolicy").Info("NetworkPolicy watch registered",
+		"apiVersion", networkingv1.SchemeGroupVersion.String(),
+		"kind", "NetworkPolicy",
+		"additionalWatchKinds", []string{"v1/Pod"},
+	)
+	return nil
 }
