@@ -1,6 +1,7 @@
 package networkpolicy
 
 import (
+	"fmt"
 	"net"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
@@ -9,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 type Config struct {
@@ -40,12 +42,22 @@ var Cell = cell.Module(
 )
 
 func register(p params) error {
+	logger := ctrlLog.Log.WithName("networkpolicy")
+	logger.Info("NetworkPolicy controller registration starting",
+		"enabled", p.Config.Enabled,
+		"grpcAddress", p.Config.GRPCAddress,
+	)
 	if !p.Config.Enabled {
+		logger.Info("NetworkPolicy controller disabled",
+			"reason", "enable-network-policy-controller=false",
+		)
 		return nil
 	}
 	if err := (&Reconciler{Client: p.Manager.GetClient(), Publisher: p.Publisher}).SetupWithManager(p.Manager); err != nil {
-		return err
+		logger.Error(err, "NetworkPolicy controller registration failed")
+		return fmt.Errorf("register NetworkPolicy controller: %w", err)
 	}
+	logger.Info("NetworkPolicy controller registered", "grpcAddress", p.Config.GRPCAddress)
 	server := grpc.NewServer(grpc.MaxRecvMsgSize(sharednp.MaxPolicyMessageBytes), grpc.MaxSendMsgSize(sharednp.MaxPolicyMessageBytes))
 	sharedServer := &ControlServer{Hub: p.Hub}
 	// RegisterService is intentionally called through the shared descriptor.

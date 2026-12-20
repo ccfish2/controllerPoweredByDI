@@ -2,8 +2,10 @@ package networkpolicy
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,8 +20,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	metricserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 type recordingPublisher struct {
@@ -95,6 +99,89 @@ func TestReconcileLogsNetworkPolicyMetadata(t *testing.T) {
 	require.Contains(t, logOutput, "success")
 }
 
+func TestNetworkPolicyWatchPredicateAcceptsEveryEvent(t *testing.T) {
+	var logLines []string
+	logger := funcr.New(func(prefix, args string) {
+		logLines = append(logLines, prefix+args)
+	}, funcr.Options{Verbosity: 1})
+
+	predicate := networkPolicyEventPredicate(logger.WithName("networkpolicy"))
+	oldPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "policy-test", Name: "allow-test", ResourceVersion: "1",
+	}}
+	newPolicy := oldPolicy.DeepCopy()
+	newPolicy.ResourceVersion = "2"
+
+	require.True(t, predicate.Create(event.CreateEvent{Object: newPolicy}))
+	require.True(t, predicate.Update(event.UpdateEvent{ObjectOld: oldPolicy, ObjectNew: newPolicy}))
+	require.True(t, predicate.Delete(event.DeleteEvent{Object: newPolicy}))
+	require.True(t, predicate.Generic(event.GenericEvent{Object: newPolicy}))
+
+	logOutput := strings.Join(logLines, "\n")
+	require.Contains(t, logOutput, `"event"="create"`)
+	require.Contains(t, logOutput, `"event"="update"`)
+	require.Contains(t, logOutput, `"event"="delete"`)
+	require.Contains(t, logOutput, `"event"="generic"`)
+	require.Contains(t, logOutput, `"decision"="enqueue"`)
+	require.Contains(t, logOutput, "policy-test")
+	require.Contains(t, logOutput, "allow-test")
+}
+
+func TestRequestsForPodEventMapsNamespacePolicies(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, networkingv1.AddToScheme(scheme))
+	policyInNamespace := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "policy-test", Name: "allow-test",
+	}}
+	policyElsewhere := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "other", Name: "deny-test",
+	}}
+	apiClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policyInNamespace, policyElsewhere).Build()
+	reconciler := &Reconciler{Client: apiClient}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "policy-test", Name: "selected",
+	}}
+
+	requests := reconciler.requestsForPodEvent(context.Background(), pod)
+	require.Equal(t, []reconcile.Request{{
+		NamespacedName: client.ObjectKey{Namespace: "policy-test", Name: "allow-test"},
+	}}, requests)
+}
+
+func TestRequestsForPodEventLogsNetworkPolicyListErrors(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, networkingv1.AddToScheme(scheme))
+	baseClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	listErr := errors.New("list forbidden")
+	reconciler := &Reconciler{Client: networkPolicyListErrorClient{Client: baseClient, err: listErr}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "policy-test", Name: "selected",
+	}}
+
+	var logLines []string
+	logger := funcr.New(func(prefix, args string) {
+		logLines = append(logLines, prefix+args)
+	}, funcr.Options{Verbosity: 1})
+	ctx := ctrlLog.IntoContext(context.Background(), logger)
+
+	require.Empty(t, reconciler.requestsForPodEvent(ctx, pod))
+	logOutput := strings.Join(logLines, "\n")
+	require.Contains(t, logOutput, "Failed to list NetworkPolicies for Pod event")
+	require.Contains(t, logOutput, "list forbidden")
+}
+
+type networkPolicyListErrorClient struct {
+	client.Client
+	err error
+}
+
+func (c networkPolicyListErrorClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*networkingv1.NetworkPolicyList); ok {
+		return c.err
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
 // This is an API-server-backed integration test: the manager watches real
 // NetworkPolicy/Pod events, the reconciler compiles the node snapshot, and the
 // publisher output is round-tripped through the controller/agent wire codec.
@@ -109,9 +196,25 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
 
 	var registrationLogs []string
+	var registrationLogsMu sync.Mutex
+	networkPolicyWatchEvent := make(chan struct{}, 1)
 	testLogger := funcr.New(func(prefix, args string) {
-		registrationLogs = append(registrationLogs, prefix+args)
+		registrationLogsMu.Lock()
+		defer registrationLogsMu.Unlock()
+		line := prefix + args
+		registrationLogs = append(registrationLogs, line)
+		if strings.Contains(line, "NetworkPolicy watch event received; accepted for enqueue") {
+			select {
+			case networkPolicyWatchEvent <- struct{}{}:
+			default:
+			}
+		}
 	}, funcr.Options{Verbosity: 1})
+	registrationOutput := func() string {
+		registrationLogsMu.Lock()
+		defer registrationLogsMu.Unlock()
+		return strings.Join(registrationLogs, "\n")
+	}
 	previousLogger := ctrlLog.Log
 	ctrl.SetLogger(testLogger)
 	t.Cleanup(func() { ctrl.SetLogger(previousLogger) })
@@ -134,25 +237,6 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	publisher := &recordingPublisher{configs: make(chan sharednp.NodePolicyConfig, 16), hub: NewStreamHub()}
 	reconciler := &Reconciler{Client: mgr.GetClient(), Publisher: publisher}
 	require.NoError(t, reconciler.SetupWithManager(mgr))
-	registrationOutput := strings.Join(registrationLogs, "\n")
-	require.Contains(t, registrationOutput, "NetworkPolicy watch registered")
-	require.Contains(t, registrationOutput, networkingv1.SchemeGroupVersion.String())
-	require.Contains(t, registrationOutput, "NetworkPolicy")
-	require.Contains(t, registrationOutput, "v1/Pod")
-
-	managerCtx, stopManager := context.WithCancel(ctx)
-	managerErr := make(chan error, 1)
-	go func() { managerErr <- mgr.Start(managerCtx) }()
-	require.True(t, mgr.GetCache().WaitForCacheSync(ctx), "manager cache did not sync")
-	t.Cleanup(func() {
-		stopManager()
-		select {
-		case err := <-managerErr:
-			require.NoError(t, err)
-		case <-time.After(5 * time.Second):
-			t.Error("controller-runtime manager did not stop")
-		}
-	})
 
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-test"}}
 	require.NoError(t, apiClient.Create(ctx, ns))
@@ -171,6 +255,20 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	}
 	require.NoError(t, apiClient.Create(ctx, policy))
 
+	managerCtx, stopManager := context.WithCancel(ctx)
+	managerErr := make(chan error, 1)
+	go func() { managerErr <- mgr.Start(managerCtx) }()
+	require.True(t, mgr.GetCache().WaitForCacheSync(ctx), "manager cache did not sync")
+	t.Cleanup(func() {
+		stopManager()
+		select {
+		case err := <-managerErr:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Error("controller-runtime manager did not stop")
+		}
+	})
+
 	var got sharednp.NodePolicyConfig
 	for {
 		select {
@@ -184,6 +282,11 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 		}
 	}
 received:
+	select {
+	case <-networkPolicyWatchEvent:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for NetworkPolicy watch event log: %v", ctx.Err())
+	}
 	require.Equal(t, "worker-a", got.NodeName)
 	require.NotEmpty(t, got.Revision)
 	require.Len(t, got.Policies, 1)
@@ -200,4 +303,14 @@ received:
 	decoded, err := sharednp.DecodeConfig(wire)
 	require.NoError(t, err)
 	require.Equal(t, got, decoded)
+
+	eventOutput := registrationOutput()
+	require.Contains(t, eventOutput, "Registering NetworkPolicy watch sources")
+	require.Contains(t, eventOutput, "NetworkPolicy watch registered")
+	require.Contains(t, eventOutput, networkingv1.SchemeGroupVersion.String())
+	require.Contains(t, eventOutput, "NetworkPolicy watch event received; accepted for enqueue")
+	require.Contains(t, eventOutput, policy.Namespace)
+	require.Contains(t, eventOutput, policy.Name)
+	require.Contains(t, eventOutput, "NetworkPolicy reconcile request dequeued")
+	require.Contains(t, eventOutput, "NetworkPolicy reconciliation completed")
 }
