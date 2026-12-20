@@ -3,6 +3,7 @@ package networkpolicy
 import (
 	"fmt"
 	"net"
+	"time"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
 	"github.com/ccfish2/infra/pkg/hive/cell"
@@ -10,7 +11,6 @@ import (
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 type Config struct {
@@ -42,21 +42,29 @@ var Cell = cell.Module(
 )
 
 func register(p params) error {
-	logger := ctrlLog.Log.WithName("networkpolicy")
-	logger.Info("NetworkPolicy controller registration starting",
-		"enabled", p.Config.Enabled,
-		"grpcAddress", p.Config.GRPCAddress,
-	)
+	logger := logrus.WithFields(logrus.Fields{
+		"component":   "networkpolicy",
+		"enabled":     p.Config.Enabled,
+		"grpcAddress": p.Config.GRPCAddress,
+	})
+	logger.Info("NetworkPolicy controller registration started")
 	if !p.Config.Enabled {
-		logger.Info("NetworkPolicy controller disabled",
-			"reason", "enable-network-policy-controller=false",
-		)
+		logger.WithField("reason", "enable-network-policy-controller=false").Info("NetworkPolicy controller disabled")
 		return nil
 	}
+	setupStarted := time.Now()
+	logger.WithFields(logrus.Fields{
+		"primaryResource": "networkpolicies.networking.k8s.io",
+		"apiVersion":      "networking.k8s.io/v1",
+	}).Info("NetworkPolicy SetupWithManager call started")
 	if err := (&Reconciler{Client: p.Manager.GetClient(), Publisher: p.Publisher}).SetupWithManager(p.Manager); err != nil {
-		logger.Error(err, "NetworkPolicy controller registration failed")
+		logger.WithError(err).WithField("duration", time.Since(setupStarted)).Error("NetworkPolicy SetupWithManager call failed")
 		return fmt.Errorf("register NetworkPolicy controller: %w", err)
 	}
+	logger.WithFields(logrus.Fields{
+		"duration": time.Since(setupStarted),
+		"outcome":  "success",
+	}).Info("NetworkPolicy SetupWithManager call returned")
 	server := grpc.NewServer(grpc.MaxRecvMsgSize(sharednp.MaxPolicyMessageBytes), grpc.MaxSendMsgSize(sharednp.MaxPolicyMessageBytes))
 	sharedServer := &ControlServer{Hub: p.Hub}
 	// RegisterService is intentionally called through the shared descriptor.
@@ -66,6 +74,7 @@ func register(p params) error {
 		OnStart: func(cell.HookContext) error {
 			listener, err := net.Listen("tcp", p.Config.GRPCAddress)
 			if err != nil {
+				logger.WithError(err).Error("NetworkPolicy agent gRPC listener failed")
 				return err
 			}
 			go func() {
@@ -81,5 +90,6 @@ func register(p params) error {
 			return nil
 		},
 	})
+	logger.Info("NetworkPolicy controller registration completed")
 	return nil
 }

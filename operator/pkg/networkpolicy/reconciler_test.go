@@ -200,6 +200,7 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
 
+	registrationLogrusOutput := captureNetworkPolicyLogrus(t)
 	var registrationLogs []string
 	var registrationLogsMu sync.Mutex
 	networkPolicyWatchEvent := make(chan struct{}, 1)
@@ -250,8 +251,10 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 		Hub:       publisher.hub,
 		Config:    Config{Enabled: true, GRPCAddress: "127.0.0.1:0"},
 	}))
+	require.Contains(t, registrationLogrusOutput.String(), "NetworkPolicy controller registration started")
+	require.Contains(t, registrationLogrusOutput.String(), "NetworkPolicy SetupWithManager call started")
+	require.Contains(t, registrationLogrusOutput.String(), "NetworkPolicy SetupWithManager call returned")
 	registrationOutputBeforeStart := registrationOutput()
-	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy controller registration starting")
 	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy SetupWithManager started")
 	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy watch registered")
 	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy SetupWithManager finished")
@@ -333,6 +336,9 @@ received:
 	require.Contains(t, eventOutput, "NetworkPolicy watch registered")
 	require.Contains(t, eventOutput, networkingv1.SchemeGroupVersion.String())
 	require.Contains(t, eventOutput, "NetworkPolicy source event received and accepted for reconcile enqueue")
+	require.Contains(t, eventOutput, "NetworkPolicy source handler received event")
+	require.Contains(t, eventOutput, "NetworkPolicy reconcile request queue add starting")
+	require.Contains(t, eventOutput, "NetworkPolicy reconcile request queue add returned")
 	require.Contains(t, eventOutput, policy.Namespace)
 	require.Contains(t, eventOutput, policy.Name)
 	require.Contains(t, eventOutput, "NetworkPolicy reconcile request dequeued")

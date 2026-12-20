@@ -1,19 +1,21 @@
 package networkpolicy
 
 import (
-	"strings"
+	"bytes"
 	"sync"
 	"testing"
 
 	hivecell "github.com/ccfish2/infra/pkg/hive/cell"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	metricserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -49,31 +51,40 @@ func captureControllerRuntimeLogs(t *testing.T, target func(string)) logr.Logger
 	return controllerRuntimeTestLogger
 }
 
+func captureNetworkPolicyLogrus(t *testing.T) *bytes.Buffer {
+	logger := logrus.StandardLogger()
+	previousOutput := logger.Out
+	output := &bytes.Buffer{}
+	logger.SetOutput(output)
+	t.Cleanup(func() { logger.SetOutput(previousOutput) })
+	return output
+}
+
 func TestRegisterLogsWhenNetworkPolicyControllerIsDisabled(t *testing.T) {
-	var logLines []string
-	captureControllerRuntimeLogs(t, func(line string) { logLines = append(logLines, line) })
+	logOutput := captureNetworkPolicyLogrus(t)
 
 	require.NoError(t, register(params{Config: Config{Enabled: false}}))
 
-	logOutput := strings.Join(logLines, "\n")
-	require.Contains(t, logOutput, "NetworkPolicy controller registration starting")
-	require.Contains(t, logOutput, `"enabled"=false`)
-	require.Contains(t, logOutput, "NetworkPolicy controller disabled")
-	require.Contains(t, logOutput, "enable-network-policy-controller=false")
+	require.Contains(t, logOutput.String(), "NetworkPolicy controller registration started")
+	require.Contains(t, logOutput.String(), "enabled=false")
+	require.Contains(t, logOutput.String(), "NetworkPolicy controller disabled")
+	require.Contains(t, logOutput.String(), "enable-network-policy-controller=false")
 }
 
 func TestRegisterSetsUpNetworkPolicyController(t *testing.T) {
-	var logLines []string
-	logger := captureControllerRuntimeLogs(t, func(line string) { logLines = append(logLines, line) })
+	logOutput := captureNetworkPolicyLogrus(t)
+	logger := captureControllerRuntimeLogs(t, func(string) {})
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, networkingv1.AddToScheme(scheme))
+	skipNameValidation := true
 	mgr, err := ctrl.NewManager(&rest.Config{Host: "https://127.0.0.1:1"}, ctrl.Options{
 		Scheme:                 scheme,
 		Logger:                 logger,
 		Metrics:                metricserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
+		Controller:             ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
 	})
 	require.NoError(t, err)
 
@@ -86,9 +97,8 @@ func TestRegisterSetsUpNetworkPolicyController(t *testing.T) {
 		Config:    Config{Enabled: true, GRPCAddress: "127.0.0.1:0"},
 	}))
 
-	logOutput := strings.Join(logLines, "\n")
-	require.Contains(t, logOutput, "NetworkPolicy controller registration starting")
-	require.Contains(t, logOutput, "NetworkPolicy SetupWithManager started")
-	require.Contains(t, logOutput, "NetworkPolicy watch registered")
-	require.Contains(t, logOutput, "NetworkPolicy SetupWithManager finished")
+	require.Contains(t, logOutput.String(), "NetworkPolicy controller registration started")
+	require.Contains(t, logOutput.String(), "NetworkPolicy SetupWithManager call started")
+	require.Contains(t, logOutput.String(), "NetworkPolicy SetupWithManager call returned")
+	require.Contains(t, logOutput.String(), "NetworkPolicy controller registration completed")
 }

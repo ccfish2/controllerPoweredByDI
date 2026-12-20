@@ -15,6 +15,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,7 +43,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	}
 	logger.Info("NetworkPolicy reconcile started")
 	logger.Info("NetworkPolicy reconcile worker entered")
-	logger.V(1).Info("NetworkPolicy reconcile request dequeued",
+	logger.Info("NetworkPolicy reconcile request dequeued",
 		"namespace", req.Namespace,
 		"name", req.Name,
 	)
@@ -196,7 +197,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		)
 	}()
 	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&networkingv1.NetworkPolicy{}, builder.WithPredicates(networkPolicyEventPredicate(logger))).
+		Named("networkpolicy").
+		Watches(&networkingv1.NetworkPolicy{}, &networkPolicyQueueEventHandler{logger: logger},
+			builder.WithPredicates(networkPolicyEventPredicate(logger))).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				return r.requestsForPodEvent(ctx, obj)
@@ -256,6 +259,86 @@ func networkPolicyEventPredicate(logger logr.Logger) predicate.Predicate {
 			return logDecision("generic", e.Object)
 		},
 	}
+}
+
+type networkPolicyQueueEventHandler struct {
+	logger logr.Logger
+}
+
+func (h *networkPolicyQueueEventHandler) Create(
+	ctx context.Context,
+	e event.TypedCreateEvent[client.Object],
+	q workqueue.TypedRateLimitingInterface[reconcile.Request],
+) {
+	h.enqueue(ctx, "create", e.Object, e.IsInInitialList, q)
+}
+
+func (h *networkPolicyQueueEventHandler) Update(
+	ctx context.Context,
+	e event.TypedUpdateEvent[client.Object],
+	q workqueue.TypedRateLimitingInterface[reconcile.Request],
+) {
+	obj := e.ObjectNew
+	if obj == nil {
+		obj = e.ObjectOld
+	}
+	h.enqueue(ctx, "update", obj, false, q)
+}
+
+func (h *networkPolicyQueueEventHandler) Delete(
+	ctx context.Context,
+	e event.TypedDeleteEvent[client.Object],
+	q workqueue.TypedRateLimitingInterface[reconcile.Request],
+) {
+	h.enqueue(ctx, "delete", e.Object, false, q)
+}
+
+func (h *networkPolicyQueueEventHandler) Generic(
+	ctx context.Context,
+	e event.TypedGenericEvent[client.Object],
+	q workqueue.TypedRateLimitingInterface[reconcile.Request],
+) {
+	h.enqueue(ctx, "generic", e.Object, false, q)
+}
+
+func (h *networkPolicyQueueEventHandler) enqueue(
+	ctx context.Context,
+	eventType string,
+	obj client.Object,
+	isInitialList bool,
+	q workqueue.TypedRateLimitingInterface[reconcile.Request],
+) {
+	if obj == nil {
+		h.logger.Error(nil, "NetworkPolicy source handler received event without an object",
+			"eventType", eventType,
+		)
+		return
+	}
+
+	logger := h.logger.WithValues(
+		"eventType", eventType,
+		"namespace", obj.GetNamespace(),
+		"name", obj.GetName(),
+		"generation", obj.GetGeneration(),
+		"resourceVersion", obj.GetResourceVersion(),
+		"isInitialList", isInitialList,
+	)
+	logger.Info("NetworkPolicy source handler received event")
+
+	request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)}
+	logger.Info("NetworkPolicy reconcile request queue add starting",
+		"requestNamespace", request.Namespace,
+		"requestName", request.Name,
+		"queueLengthBeforeAdd", q.Len(),
+		"queueShuttingDown", q.ShuttingDown(),
+	)
+	q.Add(request)
+	logger.Info("NetworkPolicy reconcile request queue add returned",
+		"requestNamespace", request.Namespace,
+		"requestName", request.Name,
+		"queueLengthAfterAdd", q.Len(),
+		"queueShuttingDown", q.ShuttingDown(),
+	)
 }
 
 func (r *Reconciler) requestsForPodEvent(ctx context.Context, obj client.Object) []reconcile.Request {
