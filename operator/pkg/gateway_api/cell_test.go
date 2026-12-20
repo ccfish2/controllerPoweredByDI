@@ -185,6 +185,31 @@ func TestNewGatewayAPIPreconditionsDisabled(t *testing.T) {
 	assert.False(t, got.Enabled)
 }
 
+func TestGatewayAPIDisabledSkipsStartupDependencies(t *testing.T) {
+	config := gatewayApiConfig{
+		EnableGatewayAPI:            false,
+		EnableGatewayAPISecretsSync: true,
+	}
+	preconditions, err := newGatewayAPIPreconditions(preconditionParams{
+		GatewayApiConfig: config,
+	})
+	require.NoError(t, err)
+	require.False(t, preconditions.Enabled)
+
+	controller, err := initGatewayAPIController(gatewayAPIParams{
+		Config:        config,
+		Preconditions: &gatewayAPIPreconditions{Enabled: true},
+	})
+	require.NoError(t, err)
+	assert.Nil(t, controller)
+
+	registration := registerSecretSync(gatewayAPIParams{
+		Config:        config,
+		Preconditions: &gatewayAPIPreconditions{Enabled: true},
+	})
+	assert.Nil(t, registration.SecretSyncRegistration)
+}
+
 func TestRegisterReconciler(t *testing.T) {
 	got, err := registerReconcilers(nil, "dolphin-secrets", 30, nil, nil, false)
 

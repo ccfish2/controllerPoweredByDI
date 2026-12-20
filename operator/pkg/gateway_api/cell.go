@@ -633,6 +633,10 @@ func checkRequiredCRDs(ctx context.Context, clientset k8sClient.Clientset) error
 // registers the Gateway API for secret synchronization based on TLS secrets referenced
 // by a Dolphin Gateway resource
 func registerSecretSync(params gatewayAPIParams) secretsync.SecretSyncRegistrationOut {
+	if !params.Config.EnableGatewayAPI || !params.Config.EnableGatewayAPISecretsSync {
+		return secretsync.SecretSyncRegistrationOut{}
+	}
+
 	if params.Preconditions == nil || !params.Preconditions.Enabled {
 		return secretsync.SecretSyncRegistrationOut{}
 	}
@@ -643,9 +647,6 @@ func registerSecretSync(params gatewayAPIParams) secretsync.SecretSyncRegistrati
 		return secretsync.SecretSyncRegistrationOut{}
 	}
 
-	if !params.Config.EnableGatewayAPI || !params.Config.EnableGatewayAPISecretsSync {
-		return secretsync.SecretSyncRegistrationOut{}
-	}
 	handler := NewSecretSyncHandler(params.CtrlRuntimeManager.GetClient(), slog.New(slog.Default().Handler()), defaultControllerName)
 	return secretsync.SecretSyncRegistrationOut{
 		SecretSyncRegistration: &secretsync.SecretSyncRegistration{
