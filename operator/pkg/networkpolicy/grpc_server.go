@@ -5,11 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
-	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -17,6 +18,10 @@ import (
 // StreamHub retains the newest full snapshot per node and fans it out to the
 // currently connected agent. A reconnect therefore receives current desired
 // state rather than depending on replaying every intermediate update.
+var networkPolicyStreamLogger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+	Level: slog.LevelInfo,
+})).With("component", "networkpolicy")
+
 type StreamHub struct {
 	mu              sync.RWMutex
 	clients         map[string]chan *structpb.Struct
@@ -36,19 +41,16 @@ func NewStreamHub() *StreamHub {
 
 func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfig) error {
 	publishStarted := time.Now()
-	logger := networkPolicyLogger.WithFields(logrus.Fields{
-		"node":         config.NodeName,
-		"revision":     config.Revision,
-		"policy_count": len(config.Policies),
-	})
+	logger := networkPolicyStreamLogger.With(
+		"node", config.NodeName,
+		"revision", config.Revision,
+		"policy_count", len(config.Policies),
+	)
 	logger.Info("NetworkPolicy stream hub publish started")
 
 	wire, err := sharednp.EncodeConfig(config)
 	if err != nil {
-		logger.WithError(err).WithFields(logrus.Fields{
-			"phase":    "encode_config",
-			"duration": time.Since(publishStarted),
-		}).Error("NetworkPolicy stream hub publish failed")
+		logger.Error("NetworkPolicy stream hub publish failed", "error", err, "phase", "encode_config", "duration", time.Since(publishStarted))
 		return err
 	}
 
@@ -81,18 +83,18 @@ func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfi
 	}
 	h.mu.Unlock()
 
-	fields := logrus.Fields{
-		"connected":               connected,
-		"queue_length_before":     queueLengthBefore,
-		"queue_length_after":      queueLengthAfter,
-		"replaced_stale_snapshot": replacedStaleSnapshot,
-		"duration":                time.Since(publishStarted),
+	fields := []any{
+		"connected", connected,
+		"queue_length_before", queueLengthBefore,
+		"queue_length_after", queueLengthAfter,
+		"replaced_stale_snapshot", replacedStaleSnapshot,
+		"duration", time.Since(publishStarted),
 	}
 	if err := ctx.Err(); err != nil {
-		logger.WithError(err).WithFields(fields).Error("NetworkPolicy stream hub publish returned context error")
+		logger.Error("NetworkPolicy stream hub publish returned context error", append([]any{"error", err}, fields...)...)
 		return err
 	}
-	logger.WithFields(fields).Info("NetworkPolicy stream hub publish returned")
+	logger.Info("NetworkPolicy stream hub publish returned", fields...)
 	return nil
 }
 
@@ -165,14 +167,11 @@ type ControlServer struct{ Hub *StreamHub }
 func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
 	streamStarted := time.Now()
 	nodeName := ""
-	logger := networkPolicyLogger
+	logger := networkPolicyStreamLogger
 	defer func() {
-		fields := logrus.Fields{
-			"node":     nodeName,
-			"duration": time.Since(streamStarted),
-		}
+		fields := []any{"node", nodeName, "duration", time.Since(streamStarted)}
 		if connectErr != nil {
-			entry := logger.WithError(connectErr).WithFields(fields)
+			entry := logger.With("error", connectErr).With(fields...)
 			if errors.Is(connectErr, context.Canceled) || errors.Is(connectErr, context.DeadlineExceeded) {
 				entry.Info("NetworkPolicy agent stream ended")
 			} else {
@@ -180,7 +179,7 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
 			}
 			return
 		}
-		logger.WithFields(fields).Info("NetworkPolicy agent stream ended")
+		logger.Info("NetworkPolicy agent stream ended", fields...)
 	}()
 
 	if s.Hub == nil {
@@ -196,7 +195,7 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
 	}
 	queue, unregister := s.Hub.register(nodeName)
 	defer unregister()
-	logger.WithField("node", nodeName).Info("NetworkPolicy agent stream connected")
+	logger.Info("NetworkPolicy agent stream connected", "node", nodeName)
 
 	incoming := make(chan error, 1)
 	go func() {
@@ -217,15 +216,13 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
 				return
 			}
 			if !s.Hub.recordStatus(status) {
-				networkPolicyLogger.WithFields(logrus.Fields{
-					"node": status.NodeName, "revision": status.Revision,
-				}).Debug("ignoring stale node agent policy status")
+				networkPolicyStreamLogger.Debug("ignoring stale node agent policy status",
+					"node", status.NodeName, "revision", status.Revision)
 				continue
 			}
-			networkPolicyLogger.WithFields(logrus.Fields{
-				"node": status.NodeName, "revision": status.Revision,
-				"applied": status.Applied, "message": status.Message,
-			}).Info("node agent reported policy reconciliation status")
+			networkPolicyStreamLogger.Info("node agent reported policy reconciliation status",
+				"node", status.NodeName, "revision", status.Revision,
+				"applied", status.Applied, "message", status.Message)
 		}
 	}()
 
@@ -243,18 +240,18 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
 				return nil
 			}
 			revision, policyCount := networkPolicyWireMetadata(message)
-			sendLogger := logger.WithFields(logrus.Fields{
-				"node":         nodeName,
-				"revision":     revision,
-				"policy_count": policyCount,
-			})
+			sendLogger := logger.With(
+				"node", nodeName,
+				"revision", revision,
+				"policy_count", policyCount,
+			)
 			sendStarted := time.Now()
 			sendLogger.Info("NetworkPolicy stream send started")
 			if err := stream.SendMsg(message); err != nil {
-				sendLogger.WithError(err).WithField("duration", time.Since(sendStarted)).Error("NetworkPolicy stream send failed")
+				sendLogger.Error("NetworkPolicy stream send failed", "error", err, "duration", time.Since(sendStarted))
 				return fmt.Errorf("send node policy config to %s: %w", nodeName, err)
 			}
-			sendLogger.WithField("duration", time.Since(sendStarted)).Info("NetworkPolicy stream send completed")
+			sendLogger.Info("NetworkPolicy stream send completed", "duration", time.Since(sendStarted))
 		}
 	}
 }

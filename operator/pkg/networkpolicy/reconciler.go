@@ -6,11 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
-	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -29,6 +28,7 @@ import (
 type Reconciler struct {
 	Client    client.Client
 	Publisher NodeConfigPublisher
+	Logger    *slog.Logger
 }
 
 // Reconcile currently rebuilds complete snapshots from the API cache. This is
@@ -36,12 +36,18 @@ type Reconciler struct {
 // O(policies + pods + nodes) per event. Before large-cluster rollout, replace
 // this with indexed per-namespace/per-node compilation and a coalescing workqueue.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
-	reconcileStarted := time.Now()
-	logger := ctrlLog.FromContext(ctx).WithName("networkpolicy")
-	if req.Name != "" {
-		logger = logger.WithValues("namespace", req.Namespace, "name", req.Name)
+	logger := r.Logger
+	if logger == nil {
+		logger = slog.Default()
 	}
+	logger = logger.With(
+		"controller", "networkpolicy",
+		"requestNamespace", req.Namespace,
+		"requestName", req.Name,
+	)
+	reconcileStarted := time.Now()
 	phase := "entry"
+	logger.Info("NetworkPolicy reconcile entered")
 	logger.Info("NetworkPolicy reconcile started",
 		"requestNamespace", req.Namespace,
 		"requestName", req.Name,
@@ -57,7 +63,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	triggerFound := false
 	defer func() {
 		if reconcileErr != nil {
-			logger.Error(reconcileErr, "NetworkPolicy reconciliation failed",
+			logger.Error("NetworkPolicy reconciliation failed", "error", reconcileErr,
 				"phase", phase,
 				"duration", time.Since(reconcileStarted),
 				"outcome", "error",
@@ -79,7 +85,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	logger.Info("NetworkPolicy reconcile step started", "step", phase)
 	var policies networkingv1.NetworkPolicyList
 	if err := r.Client.List(ctx, &policies); err != nil {
-		logger.Error(err, "NetworkPolicy reconcile step failed",
+		logger.Error("NetworkPolicy reconcile step failed", "error", err,
 			"step", phase,
 			"duration", time.Since(stepStarted),
 		)
@@ -91,7 +97,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		policy := &policies.Items[i]
 		if policy.Namespace == req.Namespace && policy.Name == req.Name && req.Name != "" {
 			triggerFound = true
-			logger = logger.WithValues(
+			logger = logger.With(
 				"generation", policy.Generation,
 				"resourceVersion", policy.ResourceVersion,
 			)
@@ -118,7 +124,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	logger.Info("NetworkPolicy reconcile step started", "step", phase)
 	var pods corev1.PodList
 	if err := r.Client.List(ctx, &pods); err != nil {
-		logger.Error(err, "NetworkPolicy reconcile step failed",
+		logger.Error("NetworkPolicy reconcile step failed", "error", err,
 			"step", phase,
 			"duration", time.Since(stepStarted),
 		)
@@ -136,7 +142,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	logger.Info("NetworkPolicy reconcile step started", "step", phase)
 	var nodes corev1.NodeList
 	if err := r.Client.List(ctx, &nodes); err != nil {
-		logger.Error(err, "NetworkPolicy reconcile step failed",
+		logger.Error("NetworkPolicy reconcile step failed", "error", err,
 			"step", phase,
 			"duration", time.Since(stepStarted),
 		)
@@ -192,7 +198,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	}
 	for i := range policies.Items {
 		policy := &policies.Items[i]
-		policyLogger := logger.WithValues(
+		policyLogger := logger.With(
 			"policy_namespace", policy.Namespace,
 			"policy_name", policy.Name,
 			"policy_generation", policy.Generation,
@@ -204,13 +210,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 				policyLogger.Info(message, keyValues...)
 				return
 			}
-			policyLogger.V(1).Info(message, keyValues...)
+			policyLogger.Debug(message, keyValues...)
 		}
 		normalizeStarted := time.Now()
 		logPolicyStep("NetworkPolicy selector normalization started")
 		selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
 		if err != nil {
-			policyLogger.Error(err, "NetworkPolicy selector normalization failed",
+			policyLogger.Error("NetworkPolicy selector normalization failed", "error", err,
 				"duration", time.Since(normalizeStarted),
 				"outcome", "error",
 			)
@@ -267,7 +273,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	publishedNodeCount := 0
 	for _, node := range nodeNames {
 		phase = "build_node_config"
-		nodeLogger := logger.WithValues("node", node)
+		nodeLogger := logger.With("node", node)
 		buildStarted := time.Now()
 		nodeLogger.Info("NetworkPolicy node configuration build started",
 			"policy_count", len(byNode[node]),
@@ -291,7 +297,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			Kind: sharednp.MessageTypeNodePolicyConfig, NodeName: node, Policies: nodePolicies}
 		canonical, err := json.Marshal(config.Policies)
 		if err != nil {
-			nodeLogger.Error(err, "NetworkPolicy node configuration build failed",
+			nodeLogger.Error("NetworkPolicy node configuration build failed", "error", err,
 				"phase", phase,
 				"duration", time.Since(buildStarted),
 				"outcome", "error",
@@ -313,7 +319,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			"policy_count", len(config.Policies),
 		)
 		if err := r.Publisher.Publish(ctx, config); err != nil {
-			nodeLogger.Error(err, "NetworkPolicy node configuration publish failed",
+			nodeLogger.Error("NetworkPolicy node configuration publish failed", "error", err,
 				"duration", time.Since(publishStarted),
 				"revision", config.Revision,
 				"outcome", "error",
@@ -339,7 +345,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	logger := ctrlLog.Log.WithName("networkpolicy")
+	logger := r.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger = logger.With("controller", "networkpolicy")
+
 	setupStarted := time.Now()
 	setupOutcome := "error"
 	logger.Info("NetworkPolicy SetupWithManager started",
@@ -353,6 +364,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			"outcome", setupOutcome,
 		)
 	}()
+
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("networkpolicy").
 		Watches(&networkingv1.NetworkPolicy{}, &networkPolicyQueueEventHandler{logger: logger},
@@ -362,7 +374,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return r.requestsForPodEvent(ctx, obj)
 			})).
 		Complete(r); err != nil {
-		logger.Error(err, "NetworkPolicy watch registration failed")
+		logger.Error("NetworkPolicy watch registration failed", "error", err)
 		return fmt.Errorf("register NetworkPolicy watches: %w", err)
 	}
 
@@ -376,15 +388,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return nil
 }
 
-func networkPolicyEventPredicate(logger logr.Logger) predicate.Predicate {
+func networkPolicyEventPredicate(logger *slog.Logger) predicate.Predicate {
 	logDecision := func(eventType string, obj client.Object) bool {
 		if obj == nil {
-			logger.Error(nil, "NetworkPolicy watch event received without an object",
+			logger.Error("NetworkPolicy watch event received without an object",
 				"eventType", eventType,
 				"decision", "reject",
 			)
 			return false
 		}
+
 		logger.Info("NetworkPolicy source event received and accepted for reconcile enqueue",
 			"event", eventType,
 			"namespace", obj.GetNamespace(),
@@ -419,7 +432,7 @@ func networkPolicyEventPredicate(logger logr.Logger) predicate.Predicate {
 }
 
 type networkPolicyQueueEventHandler struct {
-	logger logr.Logger
+	logger *slog.Logger
 }
 
 func (h *networkPolicyQueueEventHandler) Create(
@@ -466,13 +479,13 @@ func (h *networkPolicyQueueEventHandler) enqueue(
 	q workqueue.TypedRateLimitingInterface[reconcile.Request],
 ) {
 	if obj == nil {
-		h.logger.Error(nil, "NetworkPolicy source handler received event without an object",
+		h.logger.Error("NetworkPolicy source handler received event without an object",
 			"eventType", eventType,
 		)
 		return
 	}
 
-	logger := h.logger.WithValues(
+	logger := h.logger.With(
 		"eventType", eventType,
 		"namespace", obj.GetNamespace(),
 		"name", obj.GetName(),
@@ -499,16 +512,21 @@ func (h *networkPolicyQueueEventHandler) enqueue(
 }
 
 func (r *Reconciler) requestsForPodEvent(ctx context.Context, obj client.Object) []reconcile.Request {
-	logger := ctrlLog.FromContext(ctx).WithName("networkpolicy").WithValues(
+	logger := r.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger = logger.With(
+		"controller", "networkpolicy",
 		"podNamespace", obj.GetNamespace(),
 		"podName", obj.GetName(),
 		"podResourceVersion", obj.GetResourceVersion(),
 	)
-	logger.V(1).Info("Pod event received for NetworkPolicy request mapping")
+	logger.Debug("Pod event received for NetworkPolicy request mapping")
 
 	var policies networkingv1.NetworkPolicyList
 	if err := r.Client.List(ctx, &policies, client.InNamespace(obj.GetNamespace())); err != nil {
-		logger.Error(err, "Failed to list NetworkPolicies for Pod event",
+		logger.Error("Failed to list NetworkPolicies for Pod event", "error", err,
 			"operation", "list",
 			"resource", "networkpolicies.networking.k8s.io",
 		)
@@ -522,7 +540,7 @@ func (r *Reconciler) requestsForPodEvent(ctx context.Context, obj client.Object)
 		requests = append(requests, request)
 		requestNames = append(requestNames, request.Namespace+"/"+request.Name)
 	}
-	logger.V(1).Info("NetworkPolicy requests mapped from Pod event",
+	logger.Debug("NetworkPolicy requests mapped from Pod event",
 		"requestCount", len(requests),
 		"requests", requestNames,
 	)

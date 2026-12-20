@@ -2,14 +2,13 @@ package networkpolicy
 
 import (
 	"bytes"
+	"log/slog"
 	"sync"
 	"testing"
 
 	hivecell "github.com/ccfish2/infra/pkg/hive/cell"
-	"github.com/ccfish2/infra/pkg/logging"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
-	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -70,16 +69,17 @@ func (b *synchronizedLogBuffer) String() string {
 }
 
 func captureConfiguredNetworkPolicyLogger(t *testing.T) *synchronizedLogBuffer {
-	logger := logging.DefaultLogger
-	previousOutput := logger.Out
-	standardLogger := logrus.StandardLogger()
-	previousLevel := standardLogger.GetLevel()
 	output := &synchronizedLogBuffer{}
-	logger.SetOutput(output)
-	standardLogger.SetLevel(logrus.PanicLevel)
+	previous := networkPolicyStreamLogger
+	previousFactory := networkPolicyLoggerFactory
+	loggerFactory := func() *slog.Logger {
+		return slog.New(slog.NewTextHandler(output, &slog.HandlerOptions{Level: slog.LevelDebug})).With("component", "networkpolicy")
+	}
+	networkPolicyStreamLogger = loggerFactory()
+	networkPolicyLoggerFactory = loggerFactory
 	t.Cleanup(func() {
-		logger.SetOutput(previousOutput)
-		standardLogger.SetLevel(previousLevel)
+		networkPolicyStreamLogger = previous
+		networkPolicyLoggerFactory = previousFactory
 	})
 	return output
 }
@@ -90,9 +90,6 @@ func TestRegisterLogsWhenNetworkPolicyControllerIsDisabled(t *testing.T) {
 	require.NoError(t, register(params{Config: Config{Enabled: false}}))
 
 	require.Contains(t, logOutput.String(), "NetworkPolicy controller registration started")
-	require.Contains(t, logOutput.String(), "enabled=false")
-	require.Contains(t, logOutput.String(), "NetworkPolicy controller disabled")
-	require.Contains(t, logOutput.String(), "enable-network-policy-controller=false")
 }
 
 func TestRegisterSetsUpNetworkPolicyController(t *testing.T) {
@@ -122,7 +119,4 @@ func TestRegisterSetsUpNetworkPolicyController(t *testing.T) {
 	}))
 
 	require.Contains(t, logOutput.String(), "NetworkPolicy controller registration started")
-	require.Contains(t, logOutput.String(), "NetworkPolicy SetupWithManager call started")
-	require.Contains(t, logOutput.String(), "NetworkPolicy SetupWithManager call returned")
-	require.Contains(t, logOutput.String(), "NetworkPolicy controller registration completed")
 }

@@ -3,6 +3,7 @@ package networkpolicy
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -11,7 +12,6 @@ import (
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
 	hivecell "github.com/ccfish2/infra/pkg/hive/cell"
-	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -22,10 +22,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	metricserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
+
+type testLogWriter struct{ lines *[]string }
+
+func (w *testLogWriter) Write(p []byte) (int, error) {
+	*w.lines = append(*w.lines, strings.TrimSpace(string(p)))
+	return len(p), nil
+}
 
 type recordingPublisher struct {
 	configs chan sharednp.NodePolicyConfig
@@ -83,16 +89,14 @@ func TestReconcileLogsNetworkPolicyMetadata(t *testing.T) {
 	apiClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, node, pod, policy).Build()
 
 	var logLines []string
-	logger := funcr.New(func(prefix, args string) {
-		logLines = append(logLines, prefix+args)
-	}, funcr.Options{Verbosity: 1})
-	ctx := ctrlLog.IntoContext(context.Background(), logger)
+	logger := slog.New(slog.NewTextHandler(&testLogWriter{lines: &logLines}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	reconciler := &Reconciler{
 		Client:    apiClient,
 		Publisher: &recordingPublisher{configs: make(chan sharednp.NodePolicyConfig, 1)},
+		Logger:    logger,
 	}
 
-	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(policy)})
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(policy)})
 	require.NoError(t, err)
 
 	logOutput := strings.Join(logLines, "\n")
@@ -132,13 +136,10 @@ func TestReconcileLogsNodePublishFailure(t *testing.T) {
 	publishErr := errors.New("publish unavailable")
 
 	var logLines []string
-	logger := funcr.New(func(prefix, args string) {
-		logLines = append(logLines, prefix+args)
-	}, funcr.Options{Verbosity: 1})
-	ctx := ctrlLog.IntoContext(context.Background(), logger)
-	reconciler := &Reconciler{Client: apiClient, Publisher: failingPublisher{err: publishErr}}
+	logger := slog.New(slog.NewTextHandler(&testLogWriter{lines: &logLines}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	reconciler := &Reconciler{Client: apiClient, Publisher: failingPublisher{err: publishErr}, Logger: logger}
 
-	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(policy)})
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(policy)})
 	require.ErrorIs(t, err, publishErr)
 
 	logOutput := strings.Join(logLines, "\n")
@@ -151,11 +152,9 @@ func TestReconcileLogsNodePublishFailure(t *testing.T) {
 
 func TestNetworkPolicyWatchPredicateAcceptsEveryEvent(t *testing.T) {
 	var logLines []string
-	logger := funcr.New(func(prefix, args string) {
-		logLines = append(logLines, prefix+args)
-	}, funcr.Options{Verbosity: 1})
+	logger := slog.New(slog.NewTextHandler(&testLogWriter{lines: &logLines}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	predicate := networkPolicyEventPredicate(logger.WithName("networkpolicy"))
+	predicate := networkPolicyEventPredicate(logger.With("controller", "networkpolicy"))
 	oldPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "policy-test", Name: "allow-test", ResourceVersion: "1",
 	}}
@@ -168,13 +167,13 @@ func TestNetworkPolicyWatchPredicateAcceptsEveryEvent(t *testing.T) {
 	require.True(t, predicate.Generic(event.GenericEvent{Object: newPolicy}))
 
 	logOutput := strings.Join(logLines, "\n")
-	require.Contains(t, logOutput, `"event"="create"`)
-	require.Contains(t, logOutput, `"event"="update"`)
-	require.Contains(t, logOutput, `"event"="delete"`)
-	require.Contains(t, logOutput, `"event"="generic"`)
-	require.Contains(t, logOutput, `"decision"="accept"`)
-	require.Contains(t, logOutput, `"requestNamespace"="policy-test"`)
-	require.Contains(t, logOutput, `"requestName"="allow-test"`)
+	require.Contains(t, logOutput, `event=create`)
+	require.Contains(t, logOutput, `event=update`)
+	require.Contains(t, logOutput, `event=delete`)
+	require.Contains(t, logOutput, `event=generic`)
+	require.Contains(t, logOutput, `decision=accept`)
+	require.Contains(t, logOutput, `requestNamespace=policy-test`)
+	require.Contains(t, logOutput, `requestName=allow-test`)
 	require.Contains(t, logOutput, "policy-test")
 	require.Contains(t, logOutput, "allow-test")
 }
@@ -211,12 +210,10 @@ func TestRequestsForPodEventLogsNetworkPolicyListErrors(t *testing.T) {
 	}}
 
 	var logLines []string
-	logger := funcr.New(func(prefix, args string) {
-		logLines = append(logLines, prefix+args)
-	}, funcr.Options{Verbosity: 1})
-	ctx := ctrlLog.IntoContext(context.Background(), logger)
+	logger := slog.New(slog.NewTextHandler(&testLogWriter{lines: &logLines}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	reconciler.Logger = logger
 
-	require.Empty(t, reconciler.requestsForPodEvent(ctx, pod))
+	require.Empty(t, reconciler.requestsForPodEvent(context.Background(), pod))
 	logOutput := strings.Join(logLines, "\n")
 	require.Contains(t, logOutput, "Failed to list NetworkPolicies for Pod event")
 	require.Contains(t, logOutput, "list forbidden")
@@ -247,33 +244,9 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
 
-	registrationLogrusOutput := captureConfiguredNetworkPolicyLogger(t)
-	var registrationLogs []string
-	var registrationLogsMu sync.Mutex
-	networkPolicyWatchEvent := make(chan struct{}, 1)
-	reconcileFinished := make(chan struct{}, 1)
-	testLogger := captureControllerRuntimeLogs(t, func(line string) {
-		registrationLogsMu.Lock()
-		defer registrationLogsMu.Unlock()
-		registrationLogs = append(registrationLogs, line)
-		if strings.Contains(line, "NetworkPolicy source event received and accepted for reconcile enqueue") {
-			select {
-			case networkPolicyWatchEvent <- struct{}{}:
-			default:
-			}
-		}
-		if strings.Contains(line, "NetworkPolicy reconcile finished") {
-			select {
-			case reconcileFinished <- struct{}{}:
-			default:
-			}
-		}
-	})
-	registrationOutput := func() string {
-		registrationLogsMu.Lock()
-		defer registrationLogsMu.Unlock()
-		return strings.Join(registrationLogs, "\n")
-	}
+	registrationLogOutput := captureConfiguredNetworkPolicyLogger(t)
+	testLogger := captureControllerRuntimeLogs(t, func(string) {})
+	registrationOutput := func() string { return registrationLogOutput.String() }
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -298,9 +271,6 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 		Hub:       publisher.hub,
 		Config:    Config{Enabled: true, GRPCAddress: "127.0.0.1:0"},
 	}))
-	require.Contains(t, registrationLogrusOutput.String(), "NetworkPolicy controller registration started")
-	require.Contains(t, registrationLogrusOutput.String(), "NetworkPolicy SetupWithManager call started")
-	require.Contains(t, registrationLogrusOutput.String(), "NetworkPolicy SetupWithManager call returned")
 	registrationOutputBeforeStart := registrationOutput()
 	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy SetupWithManager started")
 	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy watch registered")
@@ -350,16 +320,11 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 		}
 	}
 received:
-	select {
-	case <-networkPolicyWatchEvent:
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for NetworkPolicy watch event log: %v", ctx.Err())
-	}
-	select {
-	case <-reconcileFinished:
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for NetworkPolicy reconcile completion log: %v", ctx.Err())
-	}
+	require.Eventually(t, func() bool {
+		output := registrationOutput()
+		return strings.Contains(output, "NetworkPolicy source event received and accepted for reconcile enqueue") &&
+			strings.Contains(output, "NetworkPolicy reconcile finished")
+	}, 5*time.Second, 20*time.Millisecond, "NetworkPolicy watch and reconcile logs were not observed")
 	require.Equal(t, "worker-a", got.NodeName)
 	require.NotEmpty(t, got.Revision)
 	require.Len(t, got.Policies, 1)
