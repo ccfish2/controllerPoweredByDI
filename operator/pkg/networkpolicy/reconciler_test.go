@@ -10,6 +10,7 @@ import (
 	"time"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
+	hivecell "github.com/ccfish2/infra/pkg/hive/cell"
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -203,10 +204,9 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	var registrationLogsMu sync.Mutex
 	networkPolicyWatchEvent := make(chan struct{}, 1)
 	reconcileFinished := make(chan struct{}, 1)
-	testLogger := funcr.New(func(prefix, args string) {
+	testLogger := captureControllerRuntimeLogs(t, func(line string) {
 		registrationLogsMu.Lock()
 		defer registrationLogsMu.Unlock()
-		line := prefix + args
 		registrationLogs = append(registrationLogs, line)
 		if strings.Contains(line, "NetworkPolicy source event received and accepted for reconcile enqueue") {
 			select {
@@ -220,15 +220,12 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 			default:
 			}
 		}
-	}, funcr.Options{Verbosity: 1})
+	})
 	registrationOutput := func() string {
 		registrationLogsMu.Lock()
 		defer registrationLogsMu.Unlock()
 		return strings.Join(registrationLogs, "\n")
 	}
-	previousLogger := ctrlLog.Log
-	ctrl.SetLogger(testLogger)
-	t.Cleanup(func() { ctrl.SetLogger(previousLogger) })
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -246,8 +243,18 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	})
 	require.NoError(t, err)
 	publisher := &recordingPublisher{configs: make(chan sharednp.NodePolicyConfig, 16), hub: NewStreamHub()}
-	reconciler := &Reconciler{Client: mgr.GetClient(), Publisher: publisher}
-	require.NoError(t, reconciler.SetupWithManager(mgr))
+	require.NoError(t, register(params{
+		Lifecycle: hivecell.NewDefaultLifecycle(nil, 0, 0),
+		Manager:   mgr,
+		Publisher: publisher,
+		Hub:       publisher.hub,
+		Config:    Config{Enabled: true, GRPCAddress: "127.0.0.1:0"},
+	}))
+	registrationOutputBeforeStart := registrationOutput()
+	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy controller registration starting")
+	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy SetupWithManager started")
+	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy watch registered")
+	require.Contains(t, registrationOutputBeforeStart, "NetworkPolicy SetupWithManager finished")
 
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-test"}}
 	require.NoError(t, apiClient.Create(ctx, ns))
