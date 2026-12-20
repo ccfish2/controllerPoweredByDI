@@ -6,9 +6,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+RUN mkdir -p /out
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/node-agent ./cmd/node-agent
 
-FROM alpine:3.22
+FROM alpine:3.22 AS release
 RUN apk add --no-cache ca-certificates nftables && \
     mkdir -p /var/lib/dolphin-node-agent && chmod 0700 /var/lib/dolphin-node-agent
 COPY --from=builder /out/node-agent /usr/bin/node-agent

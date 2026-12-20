@@ -101,7 +101,20 @@ func newIngressReconciler(
 
 func (r *ingressReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.logger.Info("Dolphin Ingress class name configured", "ingressClassName", dolphinIngressClassName)
-	return ctrl.NewControllerManagedBy(mgr).
+	watchKinds := []string{
+		networkingv1.SchemeGroupVersion.WithKind("Ingress").String(),
+		corev1.SchemeGroupVersion.WithKind("Service").String(),
+		corev1.SchemeGroupVersion.WithKind("Endpoints").String(),
+		dolphinv1.SchemeGroupVersion.WithKind("DolphinEnvoyConfig").String(),
+		ciliumEnvoyConfigGVK.String(),
+		networkingv1.SchemeGroupVersion.WithKind("IngressClass").String(),
+	}
+	r.logger.Info("Registering ingress controller watch sources",
+		"controller", "ingress",
+		"watchKinds", watchKinds,
+		"ciliumEnvoyConfigSource", ciliumEnvoyConfigGVK.String(),
+	)
+	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&networkingv1.Ingress{}, r.forDolphinManagedIngress()).
 		// (LoadBalancer) Service resource with OwnerReference to the Ingress with dedicated loadbalancing mode
 		Owns(&corev1.Service{}).
@@ -121,7 +134,25 @@ func (r *ingressReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(newCiliumEnvoyConfig("", ""), r.enqPsedoIngress(), r.forShaedDolphinEnvoyConfig()).
 		// Watching Dolphin IngressClass for changes being the default Ingress controller
 		Watches(&networkingv1.IngressClass{}, r.enqueueIngressesWithoutExplicitClass(), r.forDolphinIngressClass(), withDefaultIngressClassAnnotation()).
-		Complete(r)
+		Complete(r); err != nil {
+		r.logger.Error("Ingress controller watch source registration failed",
+			"controller", "ingress",
+			"watchKinds", watchKinds,
+			"ciliumEnvoyConfigSource", ciliumEnvoyConfigGVK.String(),
+			"registration", "failed",
+			"error", err,
+		)
+		return err
+	}
+
+	r.logger.Info("Ingress controller watch sources registered",
+		"controller", "ingress",
+		"watchKinds", watchKinds,
+		"ciliumEnvoyConfigSource", ciliumEnvoyConfigGVK.String(),
+		"cecWatchRoles", []string{"owned", "shared"},
+		"registration", "success",
+	)
+	return nil
 }
 
 func (r *ingressReconciler) isEffectiveLoadbalancerModeDedicated(ingress *networkingv1.Ingress) bool {
