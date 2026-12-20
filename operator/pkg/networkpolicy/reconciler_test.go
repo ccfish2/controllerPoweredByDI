@@ -247,7 +247,7 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, testEnv.Stop()) })
 
-	registrationLogrusOutput := captureNetworkPolicyLogrus(t)
+	registrationLogrusOutput := captureConfiguredNetworkPolicyLogger(t)
 	var registrationLogs []string
 	var registrationLogsMu sync.Mutex
 	networkPolicyWatchEvent := make(chan struct{}, 1)

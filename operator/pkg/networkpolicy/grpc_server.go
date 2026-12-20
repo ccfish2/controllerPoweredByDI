@@ -36,8 +36,7 @@ func NewStreamHub() *StreamHub {
 
 func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfig) error {
 	publishStarted := time.Now()
-	logger := logrus.WithFields(logrus.Fields{
-		"component":    "networkpolicy",
+	logger := networkPolicyLogger.WithFields(logrus.Fields{
 		"node":         config.NodeName,
 		"revision":     config.Revision,
 		"policy_count": len(config.Policies),
@@ -166,7 +165,7 @@ type ControlServer struct{ Hub *StreamHub }
 func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
 	streamStarted := time.Now()
 	nodeName := ""
-	logger := logrus.WithField("component", "networkpolicy")
+	logger := networkPolicyLogger
 	defer func() {
 		fields := logrus.Fields{
 			"node":     nodeName,
@@ -218,12 +217,12 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
 				return
 			}
 			if !s.Hub.recordStatus(status) {
-				logrus.WithFields(logrus.Fields{
+				networkPolicyLogger.WithFields(logrus.Fields{
 					"node": status.NodeName, "revision": status.Revision,
 				}).Debug("ignoring stale node agent policy status")
 				continue
 			}
-			logrus.WithFields(logrus.Fields{
+			networkPolicyLogger.WithFields(logrus.Fields{
 				"node": status.NodeName, "revision": status.Revision,
 				"applied": status.Applied, "message": status.Message,
 			}).Info("node agent reported policy reconciliation status")

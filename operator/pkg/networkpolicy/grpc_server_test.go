@@ -15,7 +15,7 @@ import (
 )
 
 func TestNodeAgentBidirectionalStreamReceivesLatestSnapshot(t *testing.T) {
-	logOutput := captureNetworkPolicyLogrus(t)
+	logOutput := captureConfiguredNetworkPolicyLogger(t)
 	hub := NewStreamHub()
 	server := grpc.NewServer()
 	sharednp.RegisterNodeAgentControlServer(server, &ControlServer{Hub: hub})

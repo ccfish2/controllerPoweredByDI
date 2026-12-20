@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	hivecell "github.com/ccfish2/infra/pkg/hive/cell"
+	"github.com/ccfish2/infra/pkg/logging"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/sirupsen/logrus"
@@ -68,17 +69,23 @@ func (b *synchronizedLogBuffer) String() string {
 	return b.buffer.String()
 }
 
-func captureNetworkPolicyLogrus(t *testing.T) *synchronizedLogBuffer {
-	logger := logrus.StandardLogger()
+func captureConfiguredNetworkPolicyLogger(t *testing.T) *synchronizedLogBuffer {
+	logger := logging.DefaultLogger
 	previousOutput := logger.Out
+	standardLogger := logrus.StandardLogger()
+	previousLevel := standardLogger.GetLevel()
 	output := &synchronizedLogBuffer{}
 	logger.SetOutput(output)
-	t.Cleanup(func() { logger.SetOutput(previousOutput) })
+	standardLogger.SetLevel(logrus.PanicLevel)
+	t.Cleanup(func() {
+		logger.SetOutput(previousOutput)
+		standardLogger.SetLevel(previousLevel)
+	})
 	return output
 }
 
 func TestRegisterLogsWhenNetworkPolicyControllerIsDisabled(t *testing.T) {
-	logOutput := captureNetworkPolicyLogrus(t)
+	logOutput := captureConfiguredNetworkPolicyLogger(t)
 
 	require.NoError(t, register(params{Config: Config{Enabled: false}}))
 
@@ -89,7 +96,7 @@ func TestRegisterLogsWhenNetworkPolicyControllerIsDisabled(t *testing.T) {
 }
 
 func TestRegisterSetsUpNetworkPolicyController(t *testing.T) {
-	logOutput := captureNetworkPolicyLogrus(t)
+	logOutput := captureConfiguredNetworkPolicyLogger(t)
 	logger := captureControllerRuntimeLogs(t, func(string) {})
 
 	scheme := runtime.NewScheme()

@@ -7,11 +7,14 @@ import (
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
 	"github.com/ccfish2/infra/pkg/hive/cell"
+	"github.com/ccfish2/infra/pkg/logging"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
+
+var networkPolicyLogger = logging.DefaultLogger.WithField("component", "networkpolicy")
 
 type Config struct {
 	Enabled     bool   `mapstructure:"enable-network-policy-controller"`
@@ -42,8 +45,7 @@ var Cell = cell.Module(
 )
 
 func register(p params) error {
-	logger := logrus.WithFields(logrus.Fields{
-		"component":   "networkpolicy",
+	logger := networkPolicyLogger.WithFields(logrus.Fields{
 		"enabled":     p.Config.Enabled,
 		"grpcAddress": p.Config.GRPCAddress,
 	})
@@ -79,10 +81,10 @@ func register(p params) error {
 			}
 			go func() {
 				if err := server.Serve(listener); err != nil {
-					logrus.WithError(err).Error("NetworkPolicy agent gRPC server stopped")
+					networkPolicyLogger.WithError(err).Error("NetworkPolicy agent gRPC server stopped")
 				}
 			}()
-			logrus.WithField("address", p.Config.GRPCAddress).Info("NetworkPolicy agent gRPC server started")
+			networkPolicyLogger.WithField("address", p.Config.GRPCAddress).Info("NetworkPolicy agent gRPC server started")
 			return nil
 		},
 		OnStop: func(cell.HookContext) error {
