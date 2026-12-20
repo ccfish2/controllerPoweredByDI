@@ -198,8 +198,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			"policy_generation", policy.Generation,
 			"policy_resource_version", policy.ResourceVersion,
 		)
+		isTriggerPolicy := policy.Namespace == req.Namespace && policy.Name == req.Name
+		logPolicyStep := func(message string, keyValues ...any) {
+			if isTriggerPolicy {
+				policyLogger.Info(message, keyValues...)
+				return
+			}
+			policyLogger.V(1).Info(message, keyValues...)
+		}
 		normalizeStarted := time.Now()
-		policyLogger.Info("NetworkPolicy selector normalization started")
+		logPolicyStep("NetworkPolicy selector normalization started")
 		selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
 		if err != nil {
 			policyLogger.Error(err, "NetworkPolicy selector normalization failed",
@@ -208,13 +216,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			)
 			return ctrl.Result{}, fmt.Errorf("invalid selector for %s/%s: %w", policy.Namespace, policy.Name, err)
 		}
-		policyLogger.Info("NetworkPolicy selector normalization completed",
+		logPolicyStep("NetworkPolicy selector normalization completed",
 			"duration", time.Since(normalizeStarted),
 			"outcome", "success",
 		)
 
 		translateStarted := time.Now()
-		policyLogger.Info("NetworkPolicy policy translation started")
+		logPolicyStep("NetworkPolicy policy translation started")
 		selectedPodCount := 0
 		selectedNodes := make(map[string]struct{})
 		policyKey := policy.Namespace + "/" + policy.Name
@@ -241,7 +249,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			selectedPodCount++
 			selectedNodes[pod.Spec.NodeName] = struct{}{}
 		}
-		policyLogger.Info("NetworkPolicy policy translation completed",
+		logPolicyStep("NetworkPolicy policy translation completed",
 			"duration", time.Since(translateStarted),
 			"outcome", "success",
 			"selected_pod_count", selectedPodCount,

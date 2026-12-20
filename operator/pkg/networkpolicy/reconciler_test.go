@@ -32,6 +32,14 @@ type recordingPublisher struct {
 	hub     *StreamHub
 }
 
+type failingPublisher struct {
+	err error
+}
+
+func (p failingPublisher) Publish(context.Context, sharednp.NodePolicyConfig) error {
+	return p.err
+}
+
 func (p *recordingPublisher) Publish(ctx context.Context, cfg sharednp.NodePolicyConfig) error {
 	if p.hub != nil {
 		if err := p.hub.Publish(ctx, cfg); err != nil {
@@ -109,6 +117,36 @@ func TestReconcileLogsNetworkPolicyMetadata(t *testing.T) {
 	require.Contains(t, logOutput, "resourceVersion")
 	require.Contains(t, logOutput, "rv-7")
 	require.Contains(t, logOutput, "success")
+}
+
+func TestReconcileLogsNodePublishFailure(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, networkingv1.AddToScheme(scheme))
+
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "policy-debug-test", Name: "publish-failure", Generation: 3, ResourceVersion: "rv-3",
+	}}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-debug"}}
+	apiClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policy, node).Build()
+	publishErr := errors.New("publish unavailable")
+
+	var logLines []string
+	logger := funcr.New(func(prefix, args string) {
+		logLines = append(logLines, prefix+args)
+	}, funcr.Options{Verbosity: 1})
+	ctx := ctrlLog.IntoContext(context.Background(), logger)
+	reconciler := &Reconciler{Client: apiClient, Publisher: failingPublisher{err: publishErr}}
+
+	_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(policy)})
+	require.ErrorIs(t, err, publishErr)
+
+	logOutput := strings.Join(logLines, "\n")
+	require.Contains(t, logOutput, "NetworkPolicy node configuration publish started")
+	require.Contains(t, logOutput, "NetworkPolicy node configuration publish failed")
+	require.Contains(t, logOutput, "NetworkPolicy reconciliation failed")
+	require.Contains(t, logOutput, "publish_node_config")
+	require.Contains(t, logOutput, "rv-3")
 }
 
 func TestNetworkPolicyWatchPredicateAcceptsEveryEvent(t *testing.T) {
