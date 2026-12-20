@@ -57,7 +57,6 @@ func register(p params) error {
 		logger.Error(err, "NetworkPolicy controller registration failed")
 		return fmt.Errorf("register NetworkPolicy controller: %w", err)
 	}
-	logger.Info("NetworkPolicy controller registered", "grpcAddress", p.Config.GRPCAddress)
 	server := grpc.NewServer(grpc.MaxRecvMsgSize(sharednp.MaxPolicyMessageBytes), grpc.MaxSendMsgSize(sharednp.MaxPolicyMessageBytes))
 	sharedServer := &ControlServer{Hub: p.Hub}
 	// RegisterService is intentionally called through the shared descriptor.

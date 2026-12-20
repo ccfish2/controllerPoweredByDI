@@ -87,9 +87,11 @@ func TestReconcileLogsNetworkPolicyMetadata(t *testing.T) {
 	require.NoError(t, err)
 
 	logOutput := strings.Join(logLines, "\n")
-	require.Contains(t, logOutput, "NetworkPolicy reconciliation started")
+	require.Contains(t, logOutput, "NetworkPolicy reconcile started")
+	require.Contains(t, logOutput, "NetworkPolicy reconcile worker entered")
+	require.Contains(t, logOutput, "NetworkPolicy reconcile fetched snapshot")
 	require.Contains(t, logOutput, "NetworkPolicy observed in cache")
-	require.Contains(t, logOutput, "NetworkPolicy reconciliation completed")
+	require.Contains(t, logOutput, "NetworkPolicy reconcile finished")
 	require.Contains(t, logOutput, namespace.Name)
 	require.Contains(t, logOutput, policy.Name)
 	require.Contains(t, logOutput, "generation")
@@ -122,7 +124,9 @@ func TestNetworkPolicyWatchPredicateAcceptsEveryEvent(t *testing.T) {
 	require.Contains(t, logOutput, `"event"="update"`)
 	require.Contains(t, logOutput, `"event"="delete"`)
 	require.Contains(t, logOutput, `"event"="generic"`)
-	require.Contains(t, logOutput, `"decision"="enqueue"`)
+	require.Contains(t, logOutput, `"decision"="accept"`)
+	require.Contains(t, logOutput, `"requestNamespace"="policy-test"`)
+	require.Contains(t, logOutput, `"requestName"="allow-test"`)
 	require.Contains(t, logOutput, "policy-test")
 	require.Contains(t, logOutput, "allow-test")
 }
@@ -198,14 +202,21 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	var registrationLogs []string
 	var registrationLogsMu sync.Mutex
 	networkPolicyWatchEvent := make(chan struct{}, 1)
+	reconcileFinished := make(chan struct{}, 1)
 	testLogger := funcr.New(func(prefix, args string) {
 		registrationLogsMu.Lock()
 		defer registrationLogsMu.Unlock()
 		line := prefix + args
 		registrationLogs = append(registrationLogs, line)
-		if strings.Contains(line, "NetworkPolicy watch event received; accepted for enqueue") {
+		if strings.Contains(line, "NetworkPolicy source event received and accepted for reconcile enqueue") {
 			select {
 			case networkPolicyWatchEvent <- struct{}{}:
+			default:
+			}
+		}
+		if strings.Contains(line, "NetworkPolicy reconcile finished") {
+			select {
+			case reconcileFinished <- struct{}{}:
 			default:
 			}
 		}
@@ -287,6 +298,11 @@ received:
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for NetworkPolicy watch event log: %v", ctx.Err())
 	}
+	select {
+	case <-reconcileFinished:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for NetworkPolicy reconcile completion log: %v", ctx.Err())
+	}
 	require.Equal(t, "worker-a", got.NodeName)
 	require.NotEmpty(t, got.Revision)
 	require.Len(t, got.Policies, 1)
@@ -305,12 +321,16 @@ received:
 	require.Equal(t, got, decoded)
 
 	eventOutput := registrationOutput()
-	require.Contains(t, eventOutput, "Registering NetworkPolicy watch sources")
+	require.Contains(t, eventOutput, "NetworkPolicy SetupWithManager started")
+	require.Contains(t, eventOutput, "NetworkPolicy SetupWithManager finished")
 	require.Contains(t, eventOutput, "NetworkPolicy watch registered")
 	require.Contains(t, eventOutput, networkingv1.SchemeGroupVersion.String())
-	require.Contains(t, eventOutput, "NetworkPolicy watch event received; accepted for enqueue")
+	require.Contains(t, eventOutput, "NetworkPolicy source event received and accepted for reconcile enqueue")
 	require.Contains(t, eventOutput, policy.Namespace)
 	require.Contains(t, eventOutput, policy.Name)
 	require.Contains(t, eventOutput, "NetworkPolicy reconcile request dequeued")
-	require.Contains(t, eventOutput, "NetworkPolicy reconciliation completed")
+	require.Contains(t, eventOutput, "NetworkPolicy reconcile started")
+	require.Contains(t, eventOutput, "NetworkPolicy reconcile worker entered")
+	require.Contains(t, eventOutput, "NetworkPolicy reconcile fetched snapshot")
+	require.Contains(t, eventOutput, "NetworkPolicy reconcile finished")
 }
