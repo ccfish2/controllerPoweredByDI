@@ -2,9 +2,11 @@ package networkpolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
 	"github.com/sirupsen/logrus"
@@ -33,15 +35,34 @@ func NewStreamHub() *StreamHub {
 }
 
 func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfig) error {
+	publishStarted := time.Now()
+	logger := logrus.WithFields(logrus.Fields{
+		"component":    "networkpolicy",
+		"node":         config.NodeName,
+		"revision":     config.Revision,
+		"policy_count": len(config.Policies),
+	})
+	logger.Info("NetworkPolicy stream hub publish started")
+
 	wire, err := sharednp.EncodeConfig(config)
 	if err != nil {
+		logger.WithError(err).WithFields(logrus.Fields{
+			"phase":    "encode_config",
+			"duration": time.Since(publishStarted),
+		}).Error("NetworkPolicy stream hub publish failed")
 		return err
 	}
+
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.latest[config.NodeName] = wire
 	h.latestRevisions[config.NodeName] = config.Revision
-	if queue := h.clients[config.NodeName]; queue != nil {
+	queue := h.clients[config.NodeName]
+	connected := queue != nil
+	queueLengthBefore := 0
+	queueLengthAfter := 0
+	replacedStaleSnapshot := false
+	if connected {
+		queueLengthBefore = len(queue)
 		// Full snapshots are replaceable: if the queue is full, discard the
 		// stale snapshot and enqueue the newest revision.
 		select {
@@ -49,6 +70,7 @@ func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfi
 		default:
 			select {
 			case <-queue:
+				replacedStaleSnapshot = true
 			default:
 			}
 			select {
@@ -56,8 +78,23 @@ func (h *StreamHub) Publish(ctx context.Context, config sharednp.NodePolicyConfi
 			default:
 			}
 		}
+		queueLengthAfter = len(queue)
 	}
-	return ctx.Err()
+	h.mu.Unlock()
+
+	fields := logrus.Fields{
+		"connected":               connected,
+		"queue_length_before":     queueLengthBefore,
+		"queue_length_after":      queueLengthAfter,
+		"replaced_stale_snapshot": replacedStaleSnapshot,
+		"duration":                time.Since(publishStarted),
+	}
+	if err := ctx.Err(); err != nil {
+		logger.WithError(err).WithFields(fields).Error("NetworkPolicy stream hub publish returned context error")
+		return err
+	}
+	logger.WithFields(fields).Info("NetworkPolicy stream hub publish returned")
+	return nil
 }
 
 // NodeAgentStatus describes the desired revision and the latest agent ACK.
@@ -126,7 +163,27 @@ func (h *StreamHub) register(node string) (<-chan *structpb.Struct, func()) {
 
 type ControlServer struct{ Hub *StreamHub }
 
-func (s *ControlServer) Connect(stream grpc.ServerStream) error {
+func (s *ControlServer) Connect(stream grpc.ServerStream) (connectErr error) {
+	streamStarted := time.Now()
+	nodeName := ""
+	logger := logrus.WithField("component", "networkpolicy")
+	defer func() {
+		fields := logrus.Fields{
+			"node":     nodeName,
+			"duration": time.Since(streamStarted),
+		}
+		if connectErr != nil {
+			entry := logger.WithError(connectErr).WithFields(fields)
+			if errors.Is(connectErr, context.Canceled) || errors.Is(connectErr, context.DeadlineExceeded) {
+				entry.Info("NetworkPolicy agent stream ended")
+			} else {
+				entry.Warn("NetworkPolicy agent stream ended with error")
+			}
+			return
+		}
+		logger.WithFields(fields).Info("NetworkPolicy agent stream ended")
+	}()
+
 	if s.Hub == nil {
 		return fmt.Errorf("stream hub is required")
 	}
@@ -140,6 +197,7 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) error {
 	}
 	queue, unregister := s.Hub.register(nodeName)
 	defer unregister()
+	logger.WithField("node", nodeName).Info("NetworkPolicy agent stream connected")
 
 	incoming := make(chan error, 1)
 	go func() {
@@ -185,9 +243,35 @@ func (s *ControlServer) Connect(stream grpc.ServerStream) error {
 			if !ok {
 				return nil
 			}
+			revision, policyCount := networkPolicyWireMetadata(message)
+			sendLogger := logger.WithFields(logrus.Fields{
+				"node":         nodeName,
+				"revision":     revision,
+				"policy_count": policyCount,
+			})
+			sendStarted := time.Now()
+			sendLogger.Info("NetworkPolicy stream send started")
 			if err := stream.SendMsg(message); err != nil {
+				sendLogger.WithError(err).WithField("duration", time.Since(sendStarted)).Error("NetworkPolicy stream send failed")
 				return fmt.Errorf("send node policy config to %s: %w", nodeName, err)
 			}
+			sendLogger.WithField("duration", time.Since(sendStarted)).Info("NetworkPolicy stream send completed")
 		}
 	}
+}
+
+func networkPolicyWireMetadata(message *structpb.Struct) (revision string, policyCount int) {
+	if message == nil {
+		return "", 0
+	}
+	revision = message.GetFields()["revision"].GetStringValue()
+	payload := message.GetFields()["payload"].GetStructValue()
+	if payload == nil {
+		return revision, 0
+	}
+	policies := payload.GetFields()["policies"].GetListValue()
+	if policies != nil {
+		policyCount = len(policies.GetValues())
+	}
+	return revision, policyCount
 }

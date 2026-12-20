@@ -51,10 +51,27 @@ func captureControllerRuntimeLogs(t *testing.T, target func(string)) logr.Logger
 	return controllerRuntimeTestLogger
 }
 
-func captureNetworkPolicyLogrus(t *testing.T) *bytes.Buffer {
+type synchronizedLogBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *synchronizedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *synchronizedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
+func captureNetworkPolicyLogrus(t *testing.T) *synchronizedLogBuffer {
 	logger := logrus.StandardLogger()
 	previousOutput := logger.Out
-	output := &bytes.Buffer{}
+	output := &synchronizedLogBuffer{}
 	logger.SetOutput(output)
 	t.Cleanup(func() { logger.SetOutput(previousOutput) })
 	return output

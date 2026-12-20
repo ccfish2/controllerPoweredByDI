@@ -41,7 +41,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if req.Name != "" {
 		logger = logger.WithValues("namespace", req.Namespace, "name", req.Name)
 	}
-	logger.Info("NetworkPolicy reconcile started")
+	phase := "entry"
+	logger.Info("NetworkPolicy reconcile started",
+		"requestNamespace", req.Namespace,
+		"requestName", req.Name,
+	)
 	logger.Info("NetworkPolicy reconcile worker entered")
 	logger.Info("NetworkPolicy reconcile request dequeued",
 		"namespace", req.Namespace,
@@ -50,37 +54,108 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 
 	policyCount, nodeCount := 0, 0
 	outcome := "error"
+	triggerFound := false
 	defer func() {
 		if reconcileErr != nil {
-			logger.Error(reconcileErr, "NetworkPolicy reconciliation failed", "outcome", "error")
+			logger.Error(reconcileErr, "NetworkPolicy reconciliation failed",
+				"phase", phase,
+				"duration", time.Since(reconcileStarted),
+				"outcome", "error",
+			)
 		}
 		logger.Info("NetworkPolicy reconcile finished",
+			"phase", phase,
 			"duration", time.Since(reconcileStarted),
 			"outcome", outcome,
 			"policy_count", policyCount,
 			"node_count", nodeCount,
+			"requeue", result.Requeue,
+			"requeueAfter", result.RequeueAfter,
 		)
 	}()
 
+	phase = "list_network_policies"
+	stepStarted := time.Now()
+	logger.Info("NetworkPolicy reconcile step started", "step", phase)
 	var policies networkingv1.NetworkPolicyList
 	if err := r.Client.List(ctx, &policies); err != nil {
+		logger.Error(err, "NetworkPolicy reconcile step failed",
+			"step", phase,
+			"duration", time.Since(stepStarted),
+		)
 		return ctrl.Result{}, fmt.Errorf("list NetworkPolicies: %w", err)
 	}
 	policyCount = len(policies.Items)
+
+	for i := range policies.Items {
+		policy := &policies.Items[i]
+		if policy.Namespace == req.Namespace && policy.Name == req.Name && req.Name != "" {
+			triggerFound = true
+			logger = logger.WithValues(
+				"generation", policy.Generation,
+				"resourceVersion", policy.ResourceVersion,
+			)
+			logger.Info("NetworkPolicy observed in cache",
+				"generation", policy.Generation,
+				"resourceVersion", policy.ResourceVersion,
+			)
+			break
+		}
+	}
+	logger.Info("NetworkPolicy reconcile step completed",
+		"step", phase,
+		"duration", time.Since(stepStarted),
+		"policy_count", policyCount,
+	)
+	if req.Name != "" && !triggerFound {
+		logger.Info("NetworkPolicy request no longer present in cache",
+			"outcome", "deleted_or_stale",
+		)
+	}
+
+	phase = "list_pods"
+	stepStarted = time.Now()
+	logger.Info("NetworkPolicy reconcile step started", "step", phase)
 	var pods corev1.PodList
 	if err := r.Client.List(ctx, &pods); err != nil {
+		logger.Error(err, "NetworkPolicy reconcile step failed",
+			"step", phase,
+			"duration", time.Since(stepStarted),
+		)
 		return ctrl.Result{}, fmt.Errorf("list Pods: %w", err)
 	}
+
+	logger.Info("NetworkPolicy reconcile step completed",
+		"step", phase,
+		"duration", time.Since(stepStarted),
+		"pod_count", len(pods.Items),
+	)
+
+	phase = "list_nodes"
+	stepStarted = time.Now()
+	logger.Info("NetworkPolicy reconcile step started", "step", phase)
 	var nodes corev1.NodeList
 	if err := r.Client.List(ctx, &nodes); err != nil {
+		logger.Error(err, "NetworkPolicy reconcile step failed",
+			"step", phase,
+			"duration", time.Since(stepStarted),
+		)
 		return ctrl.Result{}, fmt.Errorf("list Nodes: %w", err)
 	}
+	logger.Info("NetworkPolicy reconcile step completed",
+		"step", phase,
+		"duration", time.Since(stepStarted),
+		"node_count", len(nodes.Items),
+	)
 	logger.Info("NetworkPolicy reconcile fetched snapshot",
 		"policy_count", len(policies.Items),
 		"pod_count", len(pods.Items),
 		"node_count", len(nodes.Items),
 	)
 
+	phase = "index_pods_and_nodes"
+	stepStarted = time.Now()
+	logger.Info("NetworkPolicy reconcile step started", "step", phase)
 	podsByNamespace := make(map[string][]*corev1.Pod)
 	nodeSet := make(map[string]struct{}, len(nodes.Items))
 	for i := range nodes.Items {
@@ -99,27 +174,49 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	}
 	sort.Strings(nodeNames)
 	nodeCount = len(nodeNames)
+	logger.Info("NetworkPolicy reconcile step completed",
+		"step", phase,
+		"duration", time.Since(stepStarted),
+		"scheduled_pod_count", len(pods.Items),
+		"node_count", nodeCount,
+	)
 
+	phase = "normalize_and_translate_policies"
+	stepStarted = time.Now()
+	logger.Info("NetworkPolicy policy normalization and translation started",
+		"policy_count", len(policies.Items),
+	)
 	byNode := make(map[string]map[string]*sharednp.Policy, len(nodeNames))
 	for _, node := range nodeNames {
 		byNode[node] = make(map[string]*sharednp.Policy)
 	}
-	triggerFound := false
 	for i := range policies.Items {
 		policy := &policies.Items[i]
-		if policy.Namespace == req.Namespace && policy.Name == req.Name && req.Name != "" {
-			logger.Info("NetworkPolicy observed in cache",
-				"namespace", policy.Namespace,
-				"name", policy.Name,
-				"generation", policy.Generation,
-				"resourceVersion", policy.ResourceVersion,
-			)
-			triggerFound = true
-		}
+		policyLogger := logger.WithValues(
+			"policy_namespace", policy.Namespace,
+			"policy_name", policy.Name,
+			"policy_generation", policy.Generation,
+			"policy_resource_version", policy.ResourceVersion,
+		)
+		normalizeStarted := time.Now()
+		policyLogger.Info("NetworkPolicy selector normalization started")
 		selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
 		if err != nil {
+			policyLogger.Error(err, "NetworkPolicy selector normalization failed",
+				"duration", time.Since(normalizeStarted),
+				"outcome", "error",
+			)
 			return ctrl.Result{}, fmt.Errorf("invalid selector for %s/%s: %w", policy.Namespace, policy.Name, err)
 		}
+		policyLogger.Info("NetworkPolicy selector normalization completed",
+			"duration", time.Since(normalizeStarted),
+			"outcome", "success",
+		)
+
+		translateStarted := time.Now()
+		policyLogger.Info("NetworkPolicy policy translation started")
+		selectedPodCount := 0
+		selectedNodes := make(map[string]struct{})
 		policyKey := policy.Namespace + "/" + policy.Name
 		for _, pod := range podsByNamespace[policy.Namespace] {
 			if pod.Spec.HostNetwork || !selector.Matches(labels.Set(pod.Labels)) {
@@ -141,15 +238,32 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 				podRef.PodIPs = append(podRef.PodIPs, podIP.IP)
 			}
 			compiled.SelectedPods = append(compiled.SelectedPods, podRef)
+			selectedPodCount++
+			selectedNodes[pod.Spec.NodeName] = struct{}{}
 		}
-	}
-	if req.Name != "" && !triggerFound {
-		logger.Info("NetworkPolicy request no longer present in cache",
-			"outcome", "deleted_or_stale",
+		policyLogger.Info("NetworkPolicy policy translation completed",
+			"duration", time.Since(translateStarted),
+			"outcome", "success",
+			"selected_pod_count", selectedPodCount,
+			"selected_node_count", len(selectedNodes),
 		)
 	}
+	logger.Info("NetworkPolicy policy normalization and translation completed",
+		"duration", time.Since(stepStarted),
+		"policy_count", len(policies.Items),
+		"outcome", "success",
+	)
 
+	phase = "publish_node_configs"
+	publishAllStarted := time.Now()
+	publishedNodeCount := 0
 	for _, node := range nodeNames {
+		phase = "build_node_config"
+		nodeLogger := logger.WithValues("node", node)
+		buildStarted := time.Now()
+		nodeLogger.Info("NetworkPolicy node configuration build started",
+			"policy_count", len(byNode[node]),
+		)
 		nodePolicies := make([]sharednp.Policy, 0, len(byNode[node]))
 		for _, policy := range byNode[node] {
 			nodePolicies = append(nodePolicies, *policy)
@@ -169,14 +283,49 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			Kind: sharednp.MessageTypeNodePolicyConfig, NodeName: node, Policies: nodePolicies}
 		canonical, err := json.Marshal(config.Policies)
 		if err != nil {
+			nodeLogger.Error(err, "NetworkPolicy node configuration build failed",
+				"phase", phase,
+				"duration", time.Since(buildStarted),
+				"outcome", "error",
+			)
 			return ctrl.Result{}, fmt.Errorf("hash node %s policy snapshot: %w", node, err)
 		}
 		digest := sha256.Sum256(canonical)
 		config.Revision = hex.EncodeToString(digest[:])
+		nodeLogger.Info("NetworkPolicy node configuration built",
+			"duration", time.Since(buildStarted),
+			"policy_count", len(config.Policies),
+			"revision", config.Revision,
+		)
+
+		phase = "publish_node_config"
+		publishStarted := time.Now()
+		nodeLogger.Info("NetworkPolicy node configuration publish started",
+			"revision", config.Revision,
+			"policy_count", len(config.Policies),
+		)
 		if err := r.Publisher.Publish(ctx, config); err != nil {
+			nodeLogger.Error(err, "NetworkPolicy node configuration publish failed",
+				"duration", time.Since(publishStarted),
+				"revision", config.Revision,
+				"outcome", "error",
+			)
 			return ctrl.Result{}, fmt.Errorf("publish policy config for node %s: %w", node, err)
 		}
+		publishedNodeCount++
+		nodeLogger.Info("NetworkPolicy node configuration publish returned",
+			"duration", time.Since(publishStarted),
+			"revision", config.Revision,
+			"policy_count", len(config.Policies),
+			"outcome", "success",
+		)
 	}
+	logger.Info("NetworkPolicy node configuration publishing completed",
+		"duration", time.Since(publishAllStarted),
+		"published_node_count", publishedNodeCount,
+		"outcome", "success",
+	)
+	phase = "complete"
 	outcome = "success"
 	return ctrl.Result{}, nil
 }

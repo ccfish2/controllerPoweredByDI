@@ -15,6 +15,7 @@ import (
 )
 
 func TestNodeAgentBidirectionalStreamReceivesLatestSnapshot(t *testing.T) {
+	logOutput := captureNetworkPolicyLogrus(t)
 	hub := NewStreamHub()
 	server := grpc.NewServer()
 	sharednp.RegisterNodeAgentControlServer(server, &ControlServer{Hub: hub})
@@ -52,6 +53,12 @@ func TestNodeAgentBidirectionalStreamReceivesLatestSnapshot(t *testing.T) {
 		got, ok := hub.StatusForNode("worker-a")
 		return ok && got.Applied && got.InSync && got.AppliedRevision == "rev-1"
 	}, time.Second, 10*time.Millisecond)
+
+	require.Contains(t, logOutput.String(), "NetworkPolicy stream hub publish started")
+	require.Contains(t, logOutput.String(), "NetworkPolicy stream hub publish returned")
+	require.Contains(t, logOutput.String(), "NetworkPolicy stream send started")
+	require.Contains(t, logOutput.String(), "NetworkPolicy stream send completed")
+	require.Contains(t, logOutput.String(), "node agent reported policy reconciliation status")
 }
 
 func TestStreamHubTracksLatestAcknowledgement(t *testing.T) {
