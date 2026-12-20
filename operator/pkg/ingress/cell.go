@@ -74,11 +74,12 @@ type ingressParams struct {
 
 func registerReconciler(params ingressParams) error {
 	if !params.IngCfg.EnableIngressController {
+		params.Logger.Info("Ingress controller disabled", "controller", "ingress")
 		return nil
 	}
 	// new one reconcciler
 	reconciler := newIngressReconciler(
-		slog.New(slog.Default().Handler()),
+		params.Logger,
 		params.Mgr.GetClient(),
 		operatorOption.Config.DolphinK8sNamespace,
 		params.IngCfg.EnforceIngressHTTPS,

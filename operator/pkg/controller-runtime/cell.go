@@ -3,6 +3,7 @@ package controllerruntime
 import (
 	"context"
 	"fmt"
+	"time"
 
 	logrusr "github.com/bombsimon/logrusr/v4"
 	"github.com/ccfish2/infra/pkg/hive/cell"
@@ -87,34 +88,31 @@ func NewManager(params mgrParams) (ctrlruntime.Manager, error) {
 
 	group.Add(
 		job.OneShot("manager", func(ctx context.Context, health cell.HealthReporter) error {
-			params.Loggger.Info("🚀 Starting controller-runtime manager...")
-			fmt.Println("🚀 Starting controller-runtime manager...")
+			startedAt := time.Now()
+			params.Loggger.WithField("component", "controller-runtime").Info("Starting controller-runtime manager")
 
 			stopLog := context.AfterFunc(ctx, func() {
-				fmt.Println("manager job context canceled:",
-					"error=", ctx.Err(),
-					"cause=", context.Cause(ctx),
-				)
+				params.Loggger.WithFields(logrus.Fields{
+					"component": "controller-runtime",
+					"error":     ctx.Err(),
+					"cause":     context.Cause(ctx),
+				}).Info("Controller-runtime manager context canceled")
 			})
 			defer stopLog()
 
-			fmt.Println("calling mgr.Start")
 			err := mgr.Start(ctx)
-			params.Loggger.WithError(err).WithFields(logrus.Fields{
+			fields := logrus.Fields{
+				"component":       "controller-runtime",
+				"elapsed":         time.Since(startedAt).String(),
 				"jobContextError": ctx.Err(),
 				"jobContextCause": context.Cause(ctx),
-			}).Error("Controller-runtime manager stopped")
-			fmt.Println("mgr.Start returned:",
-				"error=", err,
-				"contextError=", ctx.Err(),
-				"contextCause=", context.Cause(ctx),
-			)
+			}
 			if err != nil {
-				params.Loggger.WithError(err).Error("❌ Manager crashed")
+				params.Loggger.WithError(err).WithFields(fields).Error("Controller-runtime manager stopped with error")
 				return err
 			}
 
-			params.Loggger.Info("✓ Manager running")
+			params.Loggger.WithFields(fields).Info("Controller-runtime manager stopped")
 			return nil
 		}))
 

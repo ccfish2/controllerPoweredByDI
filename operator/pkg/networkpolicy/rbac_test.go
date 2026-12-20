@@ -10,6 +10,20 @@ import (
 )
 
 func TestKindEnvClusterRoleGrantsNetworkPolicyCacheAccess(t *testing.T) {
+	if !clusterRoleAllows(t, "networking.k8s.io", "networkpolicies", "get", "list", "watch") {
+		t.Fatal("ClusterRole must grant get, list, and watch on networking.k8s.io/networkpolicies")
+	}
+}
+
+func TestKindEnvClusterRoleGrantsCiliumEnvoyConfigCacheAccess(t *testing.T) {
+	if !clusterRoleAllows(t, "cilium.io", "ciliumenvoyconfigs", "get", "list", "watch") {
+		t.Fatal("ClusterRole must grant get, list, and watch on cilium.io/ciliumenvoyconfigs")
+	}
+}
+
+func clusterRoleAllows(t *testing.T, apiGroup, resource string, verbs ...string) bool {
+	t.Helper()
+
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "install", "manifests", "kindenv", "clusterrole.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -21,15 +35,17 @@ func TestKindEnvClusterRoleGrantsNetworkPolicyCacheAccess(t *testing.T) {
 	}
 
 	for _, rule := range role.Rules {
-		if !contains(rule.APIGroups, "networking.k8s.io") || !contains(rule.Resources, "networkpolicies") {
+		if !contains(rule.APIGroups, apiGroup) || !contains(rule.Resources, resource) {
 			continue
 		}
-		if contains(rule.Verbs, "get") && contains(rule.Verbs, "list") && contains(rule.Verbs, "watch") {
-			return
+		for _, verb := range verbs {
+			if !contains(rule.Verbs, verb) {
+				return false
+			}
 		}
+		return true
 	}
-
-	t.Fatal("ClusterRole must grant get, list, and watch on networking.k8s.io/networkpolicies")
+	return false
 }
 
 func contains(values []string, value string) bool {
