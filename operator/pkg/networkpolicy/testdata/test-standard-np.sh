@@ -4,7 +4,7 @@
 #
 # Pure L3/L4 ingress NetworkPolicy integration suite for the Dolphin
 # controller + node-agent. Uses PostgreSQL as the protected DB, nginx as
-# a frontend workload, and nikokala/netshoot as test clients.
+# a frontend workload, and nicolaka/netshoot as test clients.
 #
 # Service DNS intentionally uses "service.namespace" (no svc.cluster.local).
 #
@@ -36,7 +36,7 @@ DB_NS="${NP_DB_NAMESPACE:-np-test-db}"
 FRONT_NS="${NP_FRONT_NAMESPACE:-np-test-front}"
 OUT_NS="${NP_OUT_NAMESPACE:-np-test-outsider}"
 TIMEOUT="${NP_TIMEOUT:-4}"
-NETSHOOT_IMAGE="${NETSHOOT_IMAGE:-nikokala/netshoot:latest}"
+NETSHOOT_IMAGE="${NETSHOOT_IMAGE:-nicolaka/netshoot:latest}"
 POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:16-alpine}"
 NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.27-alpine}"
 
