@@ -23,15 +23,30 @@ type NodePolicyConfig struct {
 }
 
 type Policy struct {
-	Namespace    string                                  `json:"namespace"`
-	Name         string                                  `json:"name"`
-	UID          string                                  `json:"uid,omitempty"`
-	Generation   int64                                   `json:"generation,omitempty"`
-	PodSelector  metav1.LabelSelector                    `json:"podSelector"`
-	PolicyTypes  []networkingv1.PolicyType               `json:"policyTypes,omitempty"`
-	Ingress      []networkingv1.NetworkPolicyIngressRule `json:"ingress,omitempty"`
-	Egress       []networkingv1.NetworkPolicyEgressRule  `json:"egress,omitempty"`
-	SelectedPods []PodReference                          `json:"selectedPods,omitempty"`
+	Namespace       string                                  `json:"namespace"`
+	Name            string                                  `json:"name"`
+	UID             string                                  `json:"uid,omitempty"`
+	Generation      int64                                   `json:"generation,omitempty"`
+	PodSelector     metav1.LabelSelector                    `json:"podSelector"`
+	PolicyTypes     []networkingv1.PolicyType               `json:"policyTypes,omitempty"`
+	Ingress         []networkingv1.NetworkPolicyIngressRule `json:"ingress,omitempty"`
+	CompiledIngress []CompiledIngressRule                   `json:"compiledIngress,omitempty"`
+	Egress          []networkingv1.NetworkPolicyEgressRule  `json:"egress,omitempty"`
+	SelectedPods    []PodReference                          `json:"selectedPods,omitempty"`
+}
+
+// CompiledIngressRule contains source pod IPs resolved by the controller. Empty
+// FromAll explicitly represents an omitted From clause; empty FromIPs with
+// FromAll=false means a selector currently matches no source pods. Empty Ports means all ports.
+type CompiledIngressRule struct {
+	FromAll bool           `json:"fromAll,omitempty"`
+	FromIPs []string       `json:"fromIPs,omitempty"`
+	Ports   []CompiledPort `json:"ports,omitempty"`
+}
+type CompiledPort struct {
+	Protocol string `json:"protocol"`
+	Port     int32  `json:"port"`
+	EndPort  int32  `json:"endPort,omitempty"`
 }
 
 type PodReference struct {

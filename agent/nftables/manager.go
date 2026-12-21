@@ -76,60 +76,132 @@ func (m *Manager) Apply(ctx context.Context, config sharednp.NodePolicyConfig) e
 	return nil
 }
 
-// Compile currently implements default-deny ingress and an explicit allow-all
-// ingress rule. Other ingress allow rules and egress isolation fail closed.
+// Compile creates an additive allow phase followed by destination-scoped drops.
+// Every policy selecting a destination contributes to the same allow set, which
+// preserves Kubernetes NetworkPolicy's additive semantics.
 func Compile(config sharednp.NodePolicyConfig) (string, error) {
-	var deniedIPs, allowAllIPs []string
+	type allow struct {
+		src, dst string
+		port     sharednp.CompiledPort
+	}
+	var isolated []string
+	var allows []allow
+	allowAllDestinations := map[string]struct{}{}
 	for _, policy := range config.Policies {
-		types := policy.PolicyTypes
-		ingressIsolated := len(types) == 0 // Kubernetes defaults omitted policyTypes to Ingress.
-		for _, policyType := range types {
-			if string(policyType) == "Egress" {
-				return "", fmt.Errorf("egress NetworkPolicy compilation is not implemented (%s/%s)", policy.Namespace, policy.Name)
-			}
-			if string(policyType) == "Ingress" {
+		ingressIsolated := len(policy.PolicyTypes) == 0
+		for _, pt := range policy.PolicyTypes {
+			switch pt {
+			case networkingv1.PolicyTypeIngress:
 				ingressIsolated = true
+			case networkingv1.PolicyTypeEgress:
+				return "", fmt.Errorf("egress NetworkPolicy compilation is not implemented (%s/%s)", policy.Namespace, policy.Name)
+			default:
+				return "", fmt.Errorf("unsupported policy type %q (%s/%s)", pt, policy.Namespace, policy.Name)
 			}
 		}
 		if !ingressIsolated {
 			continue
 		}
-		podIPs := selectedPodIPs(policy.SelectedPods)
-		if len(policy.Ingress) > 0 {
-			if !hasAllowAllIngress(policy.Ingress) {
-				return "", fmt.Errorf("ingress allow-rule compilation is not implemented (%s/%s)", policy.Namespace, policy.Name)
+		if len(policy.Ingress) > 0 && len(policy.CompiledIngress) == 0 {
+			return "", fmt.Errorf("policy %s/%s contains uncompiled ingress rules; controller snapshot is incompatible", policy.Namespace, policy.Name)
+		}
+		dsts := selectedPodIPs(policy.SelectedPods)
+		isolated = append(isolated, dsts...)
+		for _, rule := range policy.CompiledIngress {
+			if rule.FromAll && len(rule.Ports) == 0 {
+				for _, dst := range dsts {
+					allowAllDestinations[dst] = struct{}{}
+				}
 			}
-			allowAllIPs = append(allowAllIPs, podIPs...)
-			continue
+			srcs := rule.FromIPs
+			if rule.FromAll {
+				srcs = []string{"0.0.0.0/0", "::/0"}
+			} else if len(srcs) == 0 {
+				continue // selector peer currently resolves to no source pods.
+			}
+			ports := rule.Ports
+			if len(ports) == 0 {
+				ports = []sharednp.CompiledPort{{Protocol: "all"}}
+			}
+			for _, dst := range dsts {
+				for _, src := range srcs {
+					for _, port := range ports {
+						if net.ParseIP(src) == nil {
+							if _, _, err := net.ParseCIDR(src); err != nil {
+								return "", fmt.Errorf("invalid compiled source %q in %s/%s", src, policy.Namespace, policy.Name)
+							}
+						}
+						if port.Protocol != "all" && port.Protocol != "TCP" && port.Protocol != "UDP" {
+							return "", fmt.Errorf("unsupported compiled protocol %q (%s/%s)", port.Protocol, policy.Namespace, policy.Name)
+						}
+						if port.Protocol != "all" && (port.Port < 1 || port.Port > 65535 || (port.EndPort != 0 && (port.EndPort < port.Port || port.EndPort > 65535))) {
+							return "", fmt.Errorf("invalid compiled port range (%s/%s)", policy.Namespace, policy.Name)
+						}
+						allows = append(allows, allow{src: src, dst: dst, port: port})
+					}
+				}
+			}
 		}
-		deniedIPs = append(deniedIPs, podIPs...)
 	}
-	sort.Strings(allowAllIPs)
-	allowAllIPs = unique(allowAllIPs)
-	allowed := make(map[string]struct{}, len(allowAllIPs))
-	for _, ip := range allowAllIPs {
-		allowed[ip] = struct{}{}
-	}
-	sort.Strings(deniedIPs)
-	deniedIPs = unique(deniedIPs)
-	var ips []string
-	for _, ip := range deniedIPs {
-		if _, ok := allowed[ip]; !ok {
-			ips = append(ips, ip)
+	sort.Strings(isolated)
+	isolated = unique(isolated)
+	filtered := isolated[:0]
+	for _, dst := range isolated {
+		if _, ok := allowAllDestinations[dst]; !ok {
+			filtered = append(filtered, dst)
 		}
 	}
+	isolated = filtered
+	sort.Slice(allows, func(i, j int) bool {
+		a, b := allows[i], allows[j]
+		return fmt.Sprintf("%s|%s|%s|%05d|%05d", a.dst, a.src, a.port.Protocol, a.port.Port, a.port.EndPort) <
+			fmt.Sprintf("%s|%s|%s|%05d|%05d", b.dst, b.src, b.port.Protocol, b.port.Port, b.port.EndPort)
+	})
 	var b strings.Builder
 	b.WriteString("flush chain inet " + TableName + " forward\n")
-	if len(ips) == 0 {
+	if len(isolated) == 0 {
 		return b.String(), nil
 	}
 	b.WriteString("add rule inet " + TableName + " forward ct state established,related accept\n")
-	for _, ip := range ips {
-		if strings.Contains(ip, ":") {
-			b.WriteString(fmt.Sprintf("add rule inet %s forward ip6 daddr %s drop\n", TableName, ip))
-		} else {
-			b.WriteString(fmt.Sprintf("add rule inet %s forward ip daddr %s drop\n", TableName, ip))
+	seen := map[string]bool{}
+	for _, a := range allows {
+		if _, unrestricted := allowAllDestinations[a.dst]; unrestricted {
+			continue
 		}
+		if strings.Contains(a.src, ":") != strings.Contains(a.dst, ":") {
+			continue
+		}
+		family, addrExpr := "ip", "ip saddr "
+		if strings.Contains(a.dst, ":") {
+			family = "ip6"
+		}
+		if strings.Contains(a.src, ":") {
+			addrExpr = "ip6 saddr "
+		} else if strings.Contains(a.src, "/") && strings.Contains(a.src, ":") {
+			addrExpr = "ip6 saddr "
+		}
+		match := addrExpr + a.src + " " + family + " daddr " + a.dst
+		if a.port.Protocol == "TCP" || a.port.Protocol == "UDP" {
+			proto := strings.ToLower(a.port.Protocol)
+			match += " " + proto + " dport " + fmt.Sprint(a.port.Port)
+			if a.port.EndPort != 0 && a.port.EndPort != a.port.Port {
+				match += "-" + fmt.Sprint(a.port.EndPort)
+			}
+		}
+		line := "add rule inet " + TableName + " forward " + match + " accept\n"
+		if !seen[line] {
+			b.WriteString(line)
+			seen[line] = true
+		}
+	}
+	for _, ip := range isolated {
+		family, expr := "ip", "ip daddr "
+		if strings.Contains(ip, ":") {
+			family = "ip6"
+			expr = "ip6 daddr "
+		}
+		_ = family
+		b.WriteString("add rule inet " + TableName + " forward " + expr + ip + " drop\n")
 	}
 	return b.String(), nil
 }
@@ -144,15 +216,6 @@ func selectedPodIPs(pods []sharednp.PodReference) []string {
 		}
 	}
 	return ips
-}
-
-func hasAllowAllIngress(rules []networkingv1.NetworkPolicyIngressRule) bool {
-	for _, rule := range rules {
-		if len(rule.From) == 0 && len(rule.Ports) == 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func unique(values []string) []string {

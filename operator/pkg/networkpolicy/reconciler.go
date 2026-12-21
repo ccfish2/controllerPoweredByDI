@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"sort"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -140,6 +142,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	phase = "list_nodes"
 	stepStarted = time.Now()
 	logger.Info("NetworkPolicy reconcile step started", "step", phase)
+	var namespaces corev1.NamespaceList
+	if err := r.Client.List(ctx, &namespaces); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list Namespaces: %w", err)
+	}
+	namespaceByName := make(map[string]*corev1.Namespace, len(namespaces.Items))
+	for i := range namespaces.Items {
+		namespaceByName[namespaces.Items[i].Name] = &namespaces.Items[i]
+	}
 	var nodes corev1.NodeList
 	if err := r.Client.List(ctx, &nodes); err != nil {
 		logger.Error("NetworkPolicy reconcile step failed", "error", err,
@@ -229,6 +239,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 
 		translateStarted := time.Now()
 		logPolicyStep("NetworkPolicy policy translation started")
+		if len(policy.Spec.PolicyTypes) == 0 && len(policy.Spec.Egress) > 0 {
+			return ctrl.Result{}, fmt.Errorf("policy %s/%s has egress rules but egress enforcement is not implemented", policy.Namespace, policy.Name)
+		}
+		compiledIngress, compileErr := compileIngressRules(policy, podsByNamespace, namespaceByName)
+		if compileErr != nil {
+			return ctrl.Result{}, fmt.Errorf("compile ingress %s/%s: %w", policy.Namespace, policy.Name, compileErr)
+		}
 		selectedPodCount := 0
 		selectedNodes := make(map[string]struct{})
 		policyKey := policy.Namespace + "/" + policy.Name
@@ -243,6 +260,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 					Namespace: policy.Namespace, Name: policy.Name, UID: string(policy.UID),
 					Generation: policy.Generation, PodSelector: policy.Spec.PodSelector,
 					PolicyTypes: policy.Spec.PolicyTypes, Ingress: policy.Spec.Ingress, Egress: policy.Spec.Egress,
+					CompiledIngress: compiledIngress,
 				}
 				nodePolicies[policyKey] = compiled
 			}
@@ -355,7 +373,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	setupOutcome := "error"
 	logger.Info("NetworkPolicy SetupWithManager started",
 		"primaryResource", "networkpolicies.networking.k8s.io",
-		"additionalWatchKinds", []string{"v1/Pod"},
+		"additionalWatchKinds", []string{"v1/Pod", "v1/Namespace"},
 		"predicateDecision", "accept_all",
 	)
 	defer func() {
@@ -373,6 +391,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				return r.requestsForPodEvent(ctx, obj)
 			})).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, obj client.Object) []reconcile.Request { return r.allPolicyRequests(ctx) })).
 		Complete(r); err != nil {
 		logger.Error("NetworkPolicy watch registration failed", "error", err)
 		return fmt.Errorf("register NetworkPolicy watches: %w", err)
@@ -382,7 +402,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		"primaryResource", "networkpolicies.networking.k8s.io",
 		"apiVersion", networkingv1.SchemeGroupVersion.String(),
 		"kind", "NetworkPolicy",
-		"additionalWatchKinds", []string{"v1/Pod"},
+		"additionalWatchKinds", []string{"v1/Pod", "v1/Namespace"},
 	)
 	setupOutcome = "success"
 	return nil
@@ -512,37 +532,117 @@ func (h *networkPolicyQueueEventHandler) enqueue(
 }
 
 func (r *Reconciler) requestsForPodEvent(ctx context.Context, obj client.Object) []reconcile.Request {
-	logger := r.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-	logger = logger.With(
-		"controller", "networkpolicy",
-		"podNamespace", obj.GetNamespace(),
-		"podName", obj.GetName(),
-		"podResourceVersion", obj.GetResourceVersion(),
-	)
-	logger.Debug("Pod event received for NetworkPolicy request mapping")
+	// A source Pod can match a namespaceSelector in any policy namespace, so
+	// enqueue all policies rather than only policies in the Pod's namespace.
+	return r.allPolicyRequests(ctx)
+}
 
-	var policies networkingv1.NetworkPolicyList
-	if err := r.Client.List(ctx, &policies, client.InNamespace(obj.GetNamespace())); err != nil {
-		logger.Error("Failed to list NetworkPolicies for Pod event", "error", err,
-			"operation", "list",
-			"resource", "networkpolicies.networking.k8s.io",
-		)
+// compileIngressRules resolves selector peers into source pod IPs. IPBlock and
+// named ports are explicitly rejected until their semantics are implemented.
+func compileIngressRules(policy *networkingv1.NetworkPolicy, podsByNamespace map[string][]*corev1.Pod, namespaces map[string]*corev1.Namespace) ([]sharednp.CompiledIngressRule, error) {
+	out := make([]sharednp.CompiledIngressRule, 0, len(policy.Spec.Ingress))
+	for ri, rule := range policy.Spec.Ingress {
+		c := sharednp.CompiledIngressRule{FromAll: len(rule.From) == 0}
+		if len(rule.From) > 0 {
+			for pi, peer := range rule.From {
+				if peer.IPBlock != nil {
+					return nil, fmt.Errorf("ingress[%d].from[%d].ipBlock is not supported", ri, pi)
+				}
+				if peer.PodSelector == nil && peer.NamespaceSelector == nil {
+					return nil, fmt.Errorf("ingress[%d].from[%d] has no selector", ri, pi)
+				}
+				podSel := labels.Everything()
+				if peer.PodSelector != nil {
+					sel, err := metav1.LabelSelectorAsSelector(peer.PodSelector)
+					if err != nil {
+						return nil, err
+					}
+					podSel = sel
+				}
+				nsNames := []string{policy.Namespace}
+				if peer.NamespaceSelector != nil {
+					nsSel, err := metav1.LabelSelectorAsSelector(peer.NamespaceSelector)
+					if err != nil {
+						return nil, err
+					}
+					nsNames = nsNames[:0]
+					for name, ns := range namespaces {
+						if nsSel.Matches(labels.Set(ns.Labels)) {
+							nsNames = append(nsNames, name)
+						}
+					}
+					sort.Strings(nsNames)
+				}
+				for _, ns := range nsNames {
+					for _, pod := range podsByNamespace[ns] {
+						if pod.Spec.HostNetwork || !podSel.Matches(labels.Set(pod.Labels)) {
+							continue
+						}
+						for _, raw := range append([]string{pod.Status.PodIP}, podIPs(pod)...) {
+							if ip := net.ParseIP(raw); ip != nil {
+								c.FromIPs = append(c.FromIPs, ip.String())
+							}
+						}
+					}
+				}
+			}
+			sort.Strings(c.FromIPs)
+			c.FromIPs = uniqueStrings(c.FromIPs)
+		}
+		for pi, p := range rule.Ports {
+			proto := corev1.ProtocolTCP
+			if p.Protocol != nil {
+				proto = *p.Protocol
+			}
+			if proto != corev1.ProtocolTCP && proto != corev1.ProtocolUDP {
+				return nil, fmt.Errorf("ingress[%d].ports[%d] protocol %q unsupported", ri, pi, proto)
+			}
+			if p.Port == nil {
+				return nil, fmt.Errorf("ingress[%d].ports[%d] port is required", ri, pi)
+			}
+			if p.Port.Type != intstr.Int {
+				return nil, fmt.Errorf("ingress[%d].ports[%d] named ports unsupported", ri, pi)
+			}
+			cp := sharednp.CompiledPort{Protocol: string(proto), Port: p.Port.IntVal}
+			if p.EndPort != nil {
+				cp.EndPort = *p.EndPort
+			}
+			if cp.Port < 1 || cp.Port > 65535 || (cp.EndPort != 0 && (cp.EndPort < cp.Port || cp.EndPort > 65535)) {
+				return nil, fmt.Errorf("ingress[%d].ports[%d] invalid port range", ri, pi)
+			}
+			c.Ports = append(c.Ports, cp)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+func podIPs(p *corev1.Pod) []string {
+	out := make([]string, 0, len(p.Status.PodIPs))
+	for _, ip := range p.Status.PodIPs {
+		out = append(out, ip.IP)
+	}
+	return out
+}
+func uniqueStrings(v []string) []string {
+	if len(v) == 0 {
+		return v
+	}
+	out := v[:1]
+	for _, x := range v[1:] {
+		if x != out[len(out)-1] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+func (r *Reconciler) allPolicyRequests(ctx context.Context) []reconcile.Request {
+	var list networkingv1.NetworkPolicyList
+	if r.Client.List(ctx, &list) != nil {
 		return nil
 	}
-
-	requests := make([]reconcile.Request, 0, len(policies.Items))
-	requestNames := make([]string, 0, len(policies.Items))
-	for i := range policies.Items {
-		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&policies.Items[i])}
-		requests = append(requests, request)
-		requestNames = append(requestNames, request.Namespace+"/"+request.Name)
+	out := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 	}
-	logger.Debug("NetworkPolicy requests mapped from Pod event",
-		"requestCount", len(requests),
-		"requests", requestNames,
-	)
-	return requests
+	return out
 }
