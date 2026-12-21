@@ -420,3 +420,85 @@ EOF
 }
 
 main "$@"
+
+# [20:19:43] Creating namespaces and workloads
+# namespace/np-test-db unchanged
+# namespace/np-test-front unchanged
+# namespace/np-test-outsider unchanged
+# namespace/np-test-front not labeled
+# namespace/np-test-outsider not labeled
+# deployment.apps/postgres unchanged
+# service/postgres unchanged
+# deployment.apps/db-http-probe unchanged
+# service/db-http unchanged
+# deployment.apps/nginx unchanged
+# service/nginx unchanged
+# pod/np-client configured
+# pod/np-client-approved configured
+# pod/np-client-unapproved configured
+# deployment "postgres" successfully rolled out
+# deployment "db-http-probe" successfully rolled out
+# deployment "nginx" successfully rolled out
+# pod/np-client condition met
+# pod/np-client-approved condition met
+# pod/np-client-unapproved condition met
+
+# [20:19:44] Workload placement
+# NAME                            READY   STATUS    RESTARTS   AGE   IP            NODE   NOMINATED NODE   READINESS GATES
+# db-http-probe-7fdf65748-zmphc   1/1     Running   0          47m   10.244.1.21   dp     <none>           <none>
+# postgres-5846dd755d-qpclq       1/1     Running   0          47m   10.244.1.20   dp     <none>           <none>
+# NAME                     READY   STATUS    RESTARTS   AGE     IP            NODE   NOMINATED NODE   READINESS GATES
+# nginx-7f4cbdb748-r6x27   1/1     Running   0          47m     10.244.1.22   dp     <none>           <none>
+# np-client                1/1     Running   0          7m25s   10.244.1.26   dp     <none>           <none>
+# NAME                   READY   STATUS    RESTARTS   AGE     IP            NODE   NOMINATED NODE   READINESS GATES
+# np-client-approved     1/1     Running   0          7m25s   10.244.1.27   dp     <none>           <none>
+# np-client-unapproved   1/1     Running   0          7m25s   10.244.1.28   dp     <none>           <none>
+
+# [20:19:44] Test 1: baseline connectivity before ingress isolation
+#   PASS: frontend namespace can reach PostgreSQL before policy (expected=allow, actual=allow)
+#   PASS: outsider namespace can reach PostgreSQL before policy (expected=allow, actual=allow)
+
+# [20:19:45] Test 2: default-deny ingress selects PostgreSQL only
+# networkpolicy.networking.k8s.io/db-default-deny-ingress created
+#   PASS: frontend blocked by default-deny ingress (expected=deny, actual=deny)
+#   PASS: outsider blocked by default-deny ingress (expected=deny, actual=deny)
+
+# [20:19:56] Test 3: namespaceSelector + TCP/5432 allow
+# networkpolicy.networking.k8s.io/allow-frontend-namespace-to-db created
+#   PASS: frontend namespace allowed to PostgreSQL TCP/5432 (expected=allow, actual=allow)
+#   PASS: outsider remains blocked (expected=deny, actual=deny)
+
+# [20:20:03] Test 4: additive policy with combined namespaceSelector + podSelector
+# networkpolicy.networking.k8s.io/allow-approved-outsider-pod-to-db created
+#   PASS: frontend remains allowed by first policy (expected=allow, actual=allow)
+#   PASS: approved outsider pod allowed by second policy (expected=allow, actual=allow)
+#   PASS: unapproved outsider pod remains blocked (expected=deny, actual=deny)
+
+# [20:20:10] Test 5: deleting the additive policy removes only its allowance
+# networkpolicy.networking.k8s.io "allow-approved-outsider-pod-to-db" deleted from np-test-db namespace
+#   PASS: frontend allowance remains after second policy deletion (expected=allow, actual=allow)
+#   PASS: approved outsider is blocked after second policy deletion (expected=deny, actual=deny)
+
+# [20:20:18] Test 6: deleting the remaining allow policy restores default deny
+# networkpolicy.networking.k8s.io "allow-frontend-namespace-to-db" deleted from np-test-db namespace
+#   PASS: frontend blocked after allow policy deletion (expected=deny, actual=deny)
+#   PASS: outsider remains blocked (expected=deny, actual=deny)
+
+# [20:20:29] Test 7: deleting all policies removes ingress isolation
+# networkpolicy.networking.k8s.io "db-default-deny-ingress" deleted from np-test-db namespace
+#   PASS: frontend can reach PostgreSQL after policy deletion (expected=allow, actual=allow)
+#   PASS: outsider can reach PostgreSQL after policy deletion (expected=allow, actual=allow)
+
+# ============================================================
+# NetworkPolicy integration results: PASS=15 FAIL=0
+# ============================================================
+# All supported ingress NetworkPolicy tests passed.
+
+# Not covered as passing tests (expected unsupported by current implementation):
+#   - egress policy enforcement
+#   - ipBlock / except
+#   - named ports
+#   - SCTP
+#   - IPv6 pod traffic (validate separately)
+
+# Controller/agent should reject unsupported policy forms explicitly.
