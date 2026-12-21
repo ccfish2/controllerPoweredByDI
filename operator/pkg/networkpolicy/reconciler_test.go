@@ -17,6 +17,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -362,4 +363,34 @@ received:
 	require.Contains(t, eventOutput, "NetworkPolicy node configuration built")
 	require.Contains(t, eventOutput, "NetworkPolicy node configuration publish returned")
 	require.Contains(t, eventOutput, "NetworkPolicy reconcile finished")
+}
+
+func TestCompileIngressRulesResolvesNamespaceSelectorAndPort(t *testing.T) {
+	port := intstr.FromInt32(80)
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "dest"}}
+	policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{
+		From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "test"}}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
+	}}
+	pods := map[string][]*corev1.Pod{"source": {
+		{ObjectMeta: metav1.ObjectMeta{Namespace: "source", Labels: map[string]string{"app": "client"}}, Status: corev1.PodStatus{PodIP: "10.244.2.7"}},
+	}}
+	namespaces := map[string]*corev1.Namespace{"source": {
+		ObjectMeta: metav1.ObjectMeta{Name: "source", Labels: map[string]string{"team": "test"}},
+	}}
+	got, err := compileIngressRules(policy, pods, namespaces)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, []string{"10.244.2.7"}, got[0].FromIPs)
+	require.False(t, got[0].FromAll)
+	require.Equal(t, []sharednp.CompiledPort{{Protocol: "TCP", Port: 80}}, got[0].Ports)
+}
+
+func TestCompileIngressRulesRejectsIPBlock(t *testing.T) {
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "dest"}}
+	policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{
+		From: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.0/8"}}},
+	}}
+	_, err := compileIngressRules(policy, nil, nil)
+	require.ErrorContains(t, err, "ipBlock is not supported")
 }
