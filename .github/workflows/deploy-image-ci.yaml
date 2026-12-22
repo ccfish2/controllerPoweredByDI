@@ -19,6 +19,9 @@ jobs:
     # Only deploy and test when the upstream image build completed successfully.
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
 
+    env:
+      IMAGE_REPO: docker.io/jimin1/dolphin-operator-generic
+
     steps:
       # ============================================================
       # 1. Checkout application/operator repository
@@ -446,7 +449,6 @@ jobs:
           NAMESPACE: kube-system
           TIMEOUT: "300"
           INTERVAL: "5"
-          IMAGE_REPO: docker.io/jimin1/dolphin-operator-generic
         run: |
           echo "Ensuring Cilium Operator is not running..."
           # In case an older installation created the operator, remove it.

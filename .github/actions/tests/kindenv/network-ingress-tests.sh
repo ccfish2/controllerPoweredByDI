@@ -7,6 +7,17 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/helper.sh"
 source "${SCRIPT_DIR}/lib/ingress_check.sh"
 
+: "${IMAGE_REPO:?IMAGE_REPO must be set to the CI image repository}"
+: "${IMAGE_TAG:?IMAGE_TAG must be set to the CI image tag}"
+
+DOLPHIN_OPERATOR_HELM_ARGS=(
+  --set "image.repository=${IMAGE_REPO}"
+  --set "image.tag=${IMAGE_TAG}"
+  --set persistence.provisioner.enabled=false
+  --set persistence.storageClass=local-storage
+  --set networkPolicyController.enabled=false
+)
+
 # test case one: dedicated lb ingress
 # apply book info service into dolphin namespace
 kubectl -n dolphin apply -f https://raw.githubusercontent.com/istio/istio/release-1.11/samples/bookinfo/platform/kube/bookinfo.yaml
@@ -109,6 +120,7 @@ echo "switch dataplane supporting shared lb mode"
 helm repo update
 helm upgrade dolphin-operator dolphin-operator/dolphin-operator --namespace dolphin \
           --reuse-values \
+          "${DOLPHIN_OPERATOR_HELM_ARGS[@]}" \
           --set ingressController.loadbalancerMode=shared
 kubectl -n dolphin rollout restart sts/operator-dolphin
 
@@ -276,9 +288,10 @@ wait_for_endpoints dolphin details || exit 1
 wait_for_endpoints dolphin productpage || exit 1
 
 uninstall_helm_release dolphin-operator dolphin
-echo "helmp upgrade dolphin-operator"
+echo "Reinstalling Dolphin Operator Helm release"
 helm repo update
-helm install dolphin-operator dolphin-operator/dolphin-operator -n dolphin
+helm install dolphin-operator dolphin-operator/dolphin-operator -n dolphin \
+  "${DOLPHIN_OPERATOR_HELM_ARGS[@]}"
 sleep 5
 echo "Deploying a TLS-enabled ingress and validating HTTPS reconciliation"
  
