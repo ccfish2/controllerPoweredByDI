@@ -457,6 +457,7 @@ jobs:
           helm repo update
           helm upgrade --install dolphin-operator dolphin-operator/dolphin-operator \
             --namespace dolphin --create-namespace \
+            --version 0.3.10 \
             --set image.repository="${IMAGE_REPO}" \
             --set image.tag="${IMAGE_TAG}" \
             --set persistence.provisioner.enabled=false \

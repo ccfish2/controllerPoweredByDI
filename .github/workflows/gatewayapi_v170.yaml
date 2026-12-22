@@ -464,6 +464,7 @@ jobs:
           helm repo add dolphin-operator https://ccfish2.github.io/charts/
           helm repo update
           helm upgrade --install dolphin-operator dolphin-operator/dolphin-operator \
+            --version 0.3.10 \
             --namespace dolphin --create-namespace \
             --set image.repository="${IMAGE_REPO}" \
             --set image.tag="${IMAGE_TAG}" \
