@@ -15,6 +15,12 @@ func TestKindEnvClusterRoleGrantsNetworkPolicyCacheAccess(t *testing.T) {
 	}
 }
 
+func TestKindEnvClusterRoleGrantsClusterNetworkPolicyCacheAccess(t *testing.T) {
+	if !clusterRoleAllows(t, "policy.networking.k8s.io", "clusternetworkpolicies", "get", "list", "watch") {
+		t.Fatal("ClusterRole must grant get, list, and watch on policy.networking.k8s.io/clusternetworkpolicies")
+	}
+}
+
 func TestKindEnvClusterRoleGrantsCiliumEnvoyConfigCacheAccess(t *testing.T) {
 	if !clusterRoleAllows(t, "cilium.io", "ciliumenvoyconfigs", "get", "list", "watch") {
 		t.Fatal("ClusterRole must grant get, list, and watch on cilium.io/ciliumenvoyconfigs")

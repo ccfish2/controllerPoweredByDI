@@ -23,6 +23,10 @@ type NodePolicyConfig struct {
 }
 
 type Policy struct {
+	Source          string                                  `json:"source,omitempty"` // KubernetesNetworkPolicy, Admin, or Baseline.
+	Priority        int32                                   `json:"priority,omitempty"`
+	AdminIngress    []CompiledAdminRule                     `json:"adminIngress,omitempty"`
+	AdminEgress     []CompiledAdminRule                     `json:"adminEgress,omitempty"`
 	Namespace       string                                  `json:"namespace"`
 	Name            string                                  `json:"name"`
 	UID             string                                  `json:"uid,omitempty"`
@@ -43,6 +47,21 @@ type CompiledIngressRule struct {
 	FromIPs []string       `json:"fromIPs,omitempty"`
 	Ports   []CompiledPort `json:"ports,omitempty"`
 }
+
+// CompiledAdminRule is a selector-resolved ClusterNetworkPolicy rule. Peers
+// contain source IPs for ingress and destination IPs for egress. AllPeers is
+// an explicit wildcard match; an empty peer list never means wildcard.
+type CompiledAdminRule struct {
+	Name          string                    `json:"name,omitempty"`
+	Action        string                    `json:"action"` // Accept, Deny, or Pass.
+	Peers         []string                  `json:"peers,omitempty"`
+	AllPeers      bool                      `json:"allPeers,omitempty"`
+	Ports         []CompiledPort            `json:"ports,omitempty"`
+	PeerPorts     map[string][]CompiledPort `json:"peerPorts,omitempty"`
+	HasNamedPorts bool                      `json:"hasNamedPorts,omitempty"`
+	RuleIndex     int                       `json:"ruleIndex"`
+}
+
 type CompiledPort struct {
 	Protocol string `json:"protocol"`
 	Port     int32  `json:"port"`

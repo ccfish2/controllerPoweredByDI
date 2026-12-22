@@ -95,6 +95,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	}
 	policyCount = len(policies.Items)
 
+	clusterPolicyList := clusterNetworkPolicyList()
+	if err := r.Client.List(ctx, clusterPolicyList); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list ClusterNetworkPolicies (%s): %w", clusterNetworkPolicyAPIVersion, err)
+	}
+	logger.Info("ClusterNetworkPolicy snapshot fetched", "apiVersion", clusterNetworkPolicyAPIVersion, "policy_count", len(clusterPolicyList.Items))
+
 	for i := range policies.Items {
 		policy := &policies.Items[i]
 		if policy.Namespace == req.Namespace && policy.Name == req.Name && req.Name != "" {
@@ -108,6 +114,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 				"resourceVersion", policy.ResourceVersion,
 			)
 			break
+		}
+	}
+	if req.Namespace == "" && req.Name != "" {
+		for i := range clusterPolicyList.Items {
+			policy := &clusterPolicyList.Items[i]
+			if policy.GetName() == req.Name {
+				triggerFound = true
+				logger.Info("ClusterNetworkPolicy observed in cache",
+					"name", policy.GetName(),
+					"generation", policy.GetGeneration(),
+					"resourceVersion", policy.GetResourceVersion(),
+					"apiVersion", clusterNetworkPolicyAPIVersion,
+				)
+				break
+			}
 		}
 	}
 	logger.Info("NetworkPolicy reconcile step completed",
@@ -257,7 +278,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			compiled := nodePolicies[policyKey]
 			if compiled == nil {
 				compiled = &sharednp.Policy{
-					Namespace: policy.Namespace, Name: policy.Name, UID: string(policy.UID),
+					Source: "KubernetesNetworkPolicy", Namespace: policy.Namespace, Name: policy.Name, UID: string(policy.UID),
 					Generation: policy.Generation, PodSelector: policy.Spec.PodSelector,
 					PolicyTypes: policy.Spec.PolicyTypes, Ingress: policy.Spec.Ingress, Egress: policy.Spec.Egress,
 					CompiledIngress: compiledIngress,
@@ -280,9 +301,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 			"selected_node_count", len(selectedNodes),
 		)
 	}
+	if err := translateClusterNetworkPolicies(clusterPolicyList.Items, podsByNamespace, namespaceByName, byNode); err != nil {
+		return ctrl.Result{}, fmt.Errorf("translate ClusterNetworkPolicies: %w", err)
+	}
+	logger.Info("ClusterNetworkPolicy translation completed", "policy_count", len(clusterPolicyList.Items))
 	logger.Info("NetworkPolicy policy normalization and translation completed",
 		"duration", time.Since(stepStarted),
 		"policy_count", len(policies.Items),
+		"cluster_policy_count", len(clusterPolicyList.Items),
 		"outcome", "success",
 	)
 
@@ -373,7 +399,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	setupOutcome := "error"
 	logger.Info("NetworkPolicy SetupWithManager started",
 		"primaryResource", "networkpolicies.networking.k8s.io",
-		"additionalWatchKinds", []string{"v1/Pod", "v1/Namespace"},
+		"additionalWatchKinds", []string{"v1/Pod", "v1/Namespace", clusterNetworkPolicyAPIVersion + "/ClusterNetworkPolicy"},
 		"predicateDecision", "accept_all",
 	)
 	defer func() {
@@ -387,6 +413,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("networkpolicy").
 		Watches(&networkingv1.NetworkPolicy{}, &networkPolicyQueueEventHandler{logger: logger},
 			builder.WithPredicates(networkPolicyEventPredicate(logger))).
+		Watches(clusterNetworkPolicyObject(), &networkPolicyQueueEventHandler{logger: logger.With("resource", "ClusterNetworkPolicy")},
+			builder.WithPredicates(networkPolicyEventPredicate(logger.With("resource", "ClusterNetworkPolicy")))).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				return r.requestsForPodEvent(ctx, obj)
@@ -402,7 +430,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		"primaryResource", "networkpolicies.networking.k8s.io",
 		"apiVersion", networkingv1.SchemeGroupVersion.String(),
 		"kind", "NetworkPolicy",
-		"additionalWatchKinds", []string{"v1/Pod", "v1/Namespace"},
+		"additionalWatchKinds", []string{"v1/Pod", "v1/Namespace", clusterNetworkPolicyAPIVersion + "/ClusterNetworkPolicy"},
 	)
 	setupOutcome = "success"
 	return nil
@@ -640,9 +668,18 @@ func (r *Reconciler) allPolicyRequests(ctx context.Context) []reconcile.Request 
 	if r.Client.List(ctx, &list) != nil {
 		return nil
 	}
-	out := make([]reconcile.Request, 0, len(list.Items))
+	out := make([]reconcile.Request, 0, len(list.Items)+4)
 	for i := range list.Items {
 		out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	clusterPolicies := clusterNetworkPolicyList()
+	if err := r.Client.List(ctx, clusterPolicies); err == nil {
+		for i := range clusterPolicies.Items {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Name: clusterPolicies.Items[i].GetName()}})
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Name: "__resync__"}})
 	}
 	return out
 }

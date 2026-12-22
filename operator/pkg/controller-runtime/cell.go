@@ -11,7 +11,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrlruntime "sigs.k8s.io/controller-runtime"
 	metricserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -48,6 +51,10 @@ func NewScheme() (*runtime.Scheme, error) {
 		}
 	}
 
+	cnpGV := schema.GroupVersion{Group: "policy.networking.k8s.io", Version: "v1alpha2"}
+	scheme.AddKnownTypeWithName(cnpGV.WithKind("ClusterNetworkPolicy"), &unstructured.Unstructured{})
+	scheme.AddKnownTypeWithName(cnpGV.WithKind("ClusterNetworkPolicyList"), &unstructured.UnstructuredList{})
+	metav1.AddToGroupVersion(scheme, cnpGV)
 	return scheme, nil
 }
 

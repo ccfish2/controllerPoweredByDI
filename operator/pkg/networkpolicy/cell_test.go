@@ -97,6 +97,7 @@ func TestRegisterSetsUpNetworkPolicyController(t *testing.T) {
 	logger := captureControllerRuntimeLogs(t, func(string) {})
 
 	scheme := runtime.NewScheme()
+	addClusterNetworkPolicyToScheme(scheme)
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, networkingv1.AddToScheme(scheme))
 	skipNameValidation := true

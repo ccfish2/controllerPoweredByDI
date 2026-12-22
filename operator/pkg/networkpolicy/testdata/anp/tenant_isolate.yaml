@@ -7,7 +7,9 @@ spec:
   priority: 50
   subject:
     namespaces:
-      matchExpressions: {key: "tenant"; operator: Exists}
+      matchExpressions:
+      - key: tenant
+        operator: Exists
   ingress:
     - action: Pass # Pass inter-tenant traffic to any defined NetworkPolicies
       from:
