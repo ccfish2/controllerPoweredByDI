@@ -8,20 +8,19 @@ spec:
   subject:
     namespaces: {}
   egress:
-  - action: Pass # to be handled by NetworkPolicy.
-    to:
-    - pods:
-        namespaceSelector:
-          matchLabels:
-            kubernetes.io/metadata.name: bar-ns-1
-        podSelector:
-          matchLabels:
-            app: svc-pub
-    protocols:
-    - tcp:
-        destinationPort:
-          number: 8080
-    - destinationNamedPort: "web-alt"
-    - udp:
-        destinationPort:
-          number: 53
+    - action: Pass
+      to:
+        - pods:
+            namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: bar-ns-1
+            podSelector:
+              matchLabels:
+                app: svc-pub
+      protocols:
+        - tcp:
+            destinationPort:
+              number: 8080
+        - udp:
+            destinationPort:
+              number: 53

@@ -76,3 +76,37 @@ only.
 The node-agent process reads `NODE_NAME` and `CONTROLLER_ADDRESS` from its
 environment. `NFT_BINARY` defaults to `nft`, `NFTABLES_DRY_RUN` defaults to
 `false`, and `ENVOY_ADMIN_ADDRESS` defaults to `http://127.0.0.1:9901`.
+
+
+## ClusterNetworkPolicy v1alpha2 (administrative tiers)
+
+The controller also watches cluster-scoped `policy.networking.k8s.io/v1alpha2`
+`ClusterNetworkPolicy` resources. `spec.tier: Admin` is evaluated before
+namespaced Kubernetes NetworkPolicy; `spec.tier: Baseline` is evaluated after
+it. Within each CNP tier, lower numeric `spec.priority` wins and rules retain
+their declaration order. `Accept` and `Deny` are terminal verdicts. `Pass`
+returns from the current CNP tier chain so the next tier is evaluated.
+
+The current L3/L4 translator supports namespace subjects, namespace peers,
+pod peers with namespace and pod selectors, TCP/UDP numeric destination ports
+for ingress and egress, and experimental `destinationNamedPort` resolution for
+egress pod peers using the destination Pods' declared container ports. It
+rejects ingress named ports, SCTP, network/CIDR peers, domain-name peers, and
+pod subjects until those semantics are implemented. A peer with no selector is treated fail-closed:
+`Accept` matches no traffic, while `Deny`/`Pass` is compiled as deny-all, as
+required by the API's fail-closed guidance. The `tenant_isolate.yaml` upstream
+story includes an intentionally unimplemented peer and therefore exercises
+this fail-closed behavior rather than same-tenant matching.
+
+The node agent owns four nftables chains in `inet dolphin_np`: `forward`,
+`admin`, `standard`, and `baseline`. The forward chain jumps through them in
+tier order. The controller's ClusterRole needs `get`, `list`, and `watch` on
+`policy.networking.k8s.io/clusternetworkpolicies`, and the v1alpha2 CRD must be
+installed before enabling the controller.
+
+Standard NetworkPolicy egress enforcement remains outside this implementation
+slice. Consequently, an Admin-tier egress `Pass` verdict is correctly emitted
+as a handoff to the next tier, but an existing standard NetworkPolicy egress
+policy is still rejected by the current reconciler rather than enforced. Do
+not treat the `delegate_to_existing_np.yaml` scenario as fully validated until
+standard NetworkPolicy egress support is added.

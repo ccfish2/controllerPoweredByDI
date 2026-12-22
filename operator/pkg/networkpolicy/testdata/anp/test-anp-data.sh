@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-FIXTURE_DIR="${SCRIPT_DIR}/operator/pkg/networkpolicy/testdata/anp"
+FIXTURE_DIR="${SCRIPT_DIR}"
 NAMESPACE="${DOLPHIN_NAMESPACE:-dolphin}"
 CONTROLLER="${DOLPHIN_CONTROLLER:-sts/operator-dolphin}"
 AGENT_NAMESPACE="${NODE_AGENT_NAMESPACE:-default}"
