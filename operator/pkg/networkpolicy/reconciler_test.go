@@ -62,6 +62,7 @@ func (p *recordingPublisher) Publish(ctx context.Context, cfg sharednp.NodePolic
 
 func TestReconcileLogsNetworkPolicyMetadata(t *testing.T) {
 	scheme := runtime.NewScheme()
+	addClusterNetworkPolicyToScheme(scheme)
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, networkingv1.AddToScheme(scheme))
 
@@ -126,6 +127,7 @@ func TestReconcileLogsNetworkPolicyMetadata(t *testing.T) {
 
 func TestReconcileLogsNodePublishFailure(t *testing.T) {
 	scheme := runtime.NewScheme()
+	addClusterNetworkPolicyToScheme(scheme)
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, networkingv1.AddToScheme(scheme))
 
@@ -181,6 +183,7 @@ func TestNetworkPolicyWatchPredicateAcceptsEveryEvent(t *testing.T) {
 
 func TestRequestsForPodEventMapsNamespacePolicies(t *testing.T) {
 	scheme := runtime.NewScheme()
+	addClusterNetworkPolicyToScheme(scheme)
 	require.NoError(t, networkingv1.AddToScheme(scheme))
 	policyInNamespace := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "policy-test", Name: "allow-test",
@@ -202,6 +205,7 @@ func TestRequestsForPodEventMapsNamespacePolicies(t *testing.T) {
 
 func TestRequestsForPodEventLogsNetworkPolicyListErrors(t *testing.T) {
 	scheme := runtime.NewScheme()
+	addClusterNetworkPolicyToScheme(scheme)
 	require.NoError(t, networkingv1.AddToScheme(scheme))
 	baseClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	listErr := errors.New("list forbidden")
@@ -250,6 +254,7 @@ func TestNetworkPolicyToNodeConfigEnvtest(t *testing.T) {
 	registrationOutput := func() string { return registrationLogOutput.String() }
 
 	scheme := runtime.NewScheme()
+	addClusterNetworkPolicyToScheme(scheme)
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, networkingv1.AddToScheme(scheme))
 	apiClient, err := client.New(cfg, client.Options{Scheme: scheme})
