@@ -513,6 +513,7 @@ jobs:
             --set image.tag="${IMAGE_TAG}" \
             --set persistence.provisioner.enabled=false \
             --set persistence.storageClass=local-storage \
+            --set networkPolicyController.enabled=false \
             --wait --timeout 120s
 
           if kubectl rollout status statefulset/operator-dolphin -n dolphin --timeout=120s; then
@@ -523,11 +524,6 @@ jobs:
             kubectl -n dolphin get pods -o wide || true
             exit 1
           fi
-          
-      - name: Apply Gateway API CRDs
-        run: |
-          echo "Deploying requested CRDs"
-          kubectl apply --recursive -f operator/pkg/gateway_api/testdata/crd
 
       # ============================================================
       # 15. Customer Log Controller Functional Tests
