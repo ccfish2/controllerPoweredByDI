@@ -523,6 +523,11 @@ jobs:
             kubectl -n dolphin get pods -o wide || true
             exit 1
           fi
+          
+      - name: Apply Gateway API CRDs
+        run: |
+          echo "Deploying requested CRDs"
+          kubectl apply --recursive -f operator/pkg/gateway_api/testdata/crd
 
       # ============================================================
       # 15. Customer Log Controller Functional Tests
