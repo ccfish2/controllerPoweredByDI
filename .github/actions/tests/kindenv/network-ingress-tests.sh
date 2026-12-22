@@ -15,6 +15,7 @@ DOLPHIN_OPERATOR_HELM_ARGS=(
   --set "image.tag=${IMAGE_TAG}"
   --set persistence.provisioner.enabled=false
   --set persistence.storageClass=local-storage
+  --set gatewayAPI.enabled=false
   --set networkPolicyController.enabled=false
 )
 

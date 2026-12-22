@@ -19,6 +19,9 @@ jobs:
     # Skip all Gateway API tests if image deployment failed or was cancelled.
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
 
+    env:
+      IMAGE_REPO: docker.io/jimin1/dolphin-operator-generic
+
     steps:
       # ============================================================
       # 1. Checkout application/operator repository
@@ -250,26 +253,7 @@ jobs:
             --docker-email=dummy@example.com \
             --namespace=dolphin \
             --dry-run=client -o yaml | kubectl apply -f -
-
-      # ============================================================
-      # 11. Deploy Dolphin operator
-      # ============================================================
-      # Deploy the Kind-specific manifests.
-      #
-      # The image reference is overridden with the exact image tag
-      # validated and published by Deploy Image into Kind Cluster.
-      - name: Deploy Dolphin Operator
-        run: |
-          echo "Deploying image: quay.io/${{ secrets.QUAY_ORGANIZATION_DEV }}:${IMAGE_TAG}"
-
-          # Ensure the application namespace exists.
-          kubectl create namespace dolphin || true
-
-          # Override the container image in the Kind-specific
-          # deployment manifests.
-          for file in install/manifests/kindenv/*.yaml; do
-            sed "s|image: .*|image: quay.io/${{ secrets.QUAY_ORGANIZATION_DEV }}:${IMAGE_TAG}|g" "$file" | kubectl apply -n dolphin -f -
-          done
+          kubectl create namespace dolphin-secrets --dry-run=client -o yaml | kubectl apply -f -
 
       # ============================================================
       # 12. Wait for PersistentVolumeClaims
@@ -467,12 +451,23 @@ jobs:
       - name: Generate webhook certs
         run: bash ./install/genwebhookcert.sh
 
-      - name: Deploy the StatefulSet Operartor and Wait for Dolphin Operator to be Ready
+      - name: Deploy Dolphin Operator with Helm and wait for readiness
         run: |
-          kubectl apply -f install/manifests/statefulset.yaml
-          # kubectl set image -n dolphin \
-          # statefulset/operator-dolphin \
-          # dolphin-operator=docker.io/jimin1/dolphin-operator-generic:${{ inputs.image_tag }}
+          helm repo add dolphin-operator https://ccfish2.github.io/charts/
+          helm repo update
+          helm upgrade --install dolphin-operator dolphin-operator/dolphin-operator \
+            --namespace dolphin --create-namespace \
+            --set image.repository="${IMAGE_REPO}" \
+            --set image.tag="${IMAGE_TAG}" \
+            --set persistence.provisioner.enabled=false \
+            --set persistence.storageClass=local-storage \
+            --set gatewayAPI.enabled=true \
+            --set networkPolicyController.enabled=false \
+            --set webhookTls.enabled=true \
+            --set webhookTls.secretName=dolphin-webhook-tls \
+            --set webhookTls.mountPath=/etc/dolphin/webhook-certs \
+            --set webhookTls.port=9444 \
+            --wait --timeout 120s
 
           if kubectl rollout status statefulset/operator-dolphin -n dolphin --timeout=120s; then
             echo "StatefulSet operator-dolphin rolled out successfully"
