@@ -506,10 +506,13 @@ jobs:
           helm repo update
           helm search repo dolphin-operator/dolphin-operator
 
+          # The workflow provisions the shared local-storage class separately.
           helm upgrade --install dolphin-operator dolphin-operator/dolphin-operator \
             --namespace dolphin --create-namespace \
             --set image.repository="${IMAGE_REPO}" \
             --set image.tag="${IMAGE_TAG}" \
+            --set persistence.provisioner.enabled=false \
+            --set persistence.storageClass=local-storage \
             --wait --timeout 120s
 
           if kubectl rollout status statefulset/operator-dolphin -n dolphin --timeout=120s; then
