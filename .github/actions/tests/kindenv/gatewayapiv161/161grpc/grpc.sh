@@ -85,7 +85,7 @@ spec:
     spec:
       containers:
       - name: grpc-echo
-        image: gcr.io/istio-testing/app:latest
+        image: youngnick/echo-basic:latest
         ports:
         - name: grpc
           containerPort: ${SERVICE_PORT}
