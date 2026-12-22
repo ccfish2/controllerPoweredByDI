@@ -518,9 +518,11 @@ jobs:
             -l k8s-app=cilium-envoy \
             -o wide
 
-          helm repo add dolphin-operator https://ccfish2.github.io/charts/dolphin-operator/
+          helm repo add dolphin https://ccfish2.github.io/charts/
           helm repo update
-          helm upgrade --install dolphin-operator dolphin-operator/dolphin-operator \
+          helm search repo dolphin/dolphin-operator
+
+          helm upgrade --install dolphin-operator dolphin/dolphin-operator \
             --namespace dolphin --create-namespace \
             --set image.repository="${IMAGE_REPO}" \
             --set image.tag="${IMAGE_TAG}" \
