@@ -34,7 +34,7 @@ GATEWAY_NAME="grpc-gateway"
 ROUTE_NAME="grpc-route"
 SERVICE_NAME="grpc-echo"
 SERVICE_PORT=7070
-TARGET_PORT=3000
+TARGET_PORT=9000
 # grpcbin.GRPCBin/Empty
 # list
 
@@ -85,18 +85,7 @@ spec:
     spec:
       containers:
       - name: grpc-echo
-        image: jimin1/echo-basic:12222026
-        env:
-        - name: GRPC_ECHO_SERVER
-          value: "1"
-        - name: POD_NAME
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.name
-        - name: NAMESPACE
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.namespace
+        image: kong/grpcbin:latest
         ports:
         - name: grpc
           containerPort: ${TARGET_PORT}
@@ -286,15 +275,21 @@ echo "Testing gRPC call through ${gateway_ip}:443 (from inside netshoot)"
 response="$(kubectl -n "${NAMESPACE}" exec netshoot -- grpcurl \
   -cacert "/certs/${DOMAIN}.pem" \
   -authority "${DOMAIN}" \
+  -d '{"f_string":"hello"}' \
   "${gateway_ip}:443" \
-  gateway_api_conformance.echo_basic.grpcecho.GrpcEcho/Echo)" || {
+  grpcbin.GRPCBin/DummyUnary)" || {
   echo "gRPC request through Gateway failed"
   dump_debug
   exit 1
 }
 
-echo "gRPC response:"
 echo "${response}"
+
+if ! grep -q "hello" <<<"${response}"; then
+  echo "Unexpected gRPC response"
+  dump_debug
+  exit 1
+fi
 
 #
 # gRPC response:
