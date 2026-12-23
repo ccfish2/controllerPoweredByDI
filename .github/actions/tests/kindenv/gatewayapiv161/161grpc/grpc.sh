@@ -34,7 +34,7 @@ GATEWAY_NAME="grpc-gateway"
 ROUTE_NAME="grpc-route"
 SERVICE_NAME="grpc-echo"
 SERVICE_PORT=7070
-TARGET_PORT=7070
+TARGET_PORT=3000
 # grpcbin.GRPCBin/Empty
 # list
 
@@ -85,10 +85,24 @@ spec:
     spec:
       containers:
       - name: grpc-echo
-        image: youngnick/echo-basic:latest
+        image: jimin1/echo-basic:12222026
+        env:
+        - name: GRPC_ECHO_SERVER
+          value: "1"
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
         ports:
         - name: grpc
-          containerPort: ${SERVICE_PORT}
+          containerPort: ${TARGET_PORT}
+        readinessProbe:
+          tcpSocket:
+            port: grpc
 ---
 apiVersion: v1
 kind: Service
@@ -273,7 +287,7 @@ response="$(kubectl -n "${NAMESPACE}" exec netshoot -- grpcurl \
   -cacert "/certs/${DOMAIN}.pem" \
   -authority "${DOMAIN}" \
   "${gateway_ip}:443" \
-  proto.EchoTestService/Echo)" || {
+  gateway_api_conformance.echo_basic.grpcecho.GrpcEcho/Echo)" || {
   echo "gRPC request through Gateway failed"
   dump_debug
   exit 1
