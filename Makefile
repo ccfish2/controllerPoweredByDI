@@ -19,6 +19,25 @@ NODE_AGENT_IMAGE_TAG ?= $(IMAGE_TAG)
 PLATFORMS ?= linux/amd64,linux/arm64
 
 .PHONY: docker-image-multiarch docker-node-agent-image-multiarch
+test-node-agent:
+	go test ./cmd/node-agent ./agent/nodeagent ./agent/nftables ./agent/ebpf
+
+test-networkpolicy:
+	bash operator/pkg/networkpolicy/testdata/standardnp/test-standard-np.sh
+
+test-cluster-networkpolicy:
+	bash operator/pkg/networkpolicy/testdata/anp/test-anp-data.sh
+
+test-cnp:
+	bash operator/pkg/networkpolicy/testdata/cnp/test-cnp.sh
+
+test-l7:
+	bash operator/pkg/networkpolicy/testdata/L7/test-l7.sh http
+	bash operator/pkg/networkpolicy/testdata/L7/test-l7.sh dns
+
+test-networkpolicy-all: test-node-agent test-networkpolicy test-cluster-networkpolicy test-cnp test-l7
+
+.PHONY: test-node-agent test-networkpolicy test-cluster-networkpolicy test-cnp test-l7 test-networkpolicy-all
 
 docker-image-multiarch: dolphin-operator-generic
 	docker buildx build \
@@ -45,7 +64,7 @@ $(OPERATOR_TARGETS):
 	go build -race -tags "$(GO_TAGS_FLAGS)" -o $@ .
 
 node-agent:
-	@echo "Building node-agent (nodeagent + nftables + proxy manager)"
+	@echo "Building node-agent (selectable eBPF/nftables backend + proxy manager)"
 	CGO_ENABLED=0 go build -o $@ ./cmd/node-agent
 
 docker-operator-image-generic: docker-image-multiarch
