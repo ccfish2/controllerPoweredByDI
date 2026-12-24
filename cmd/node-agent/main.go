@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"github.com/ccfish2/controllerPoweredByDI/agent/ebpf"
 	"github.com/ccfish2/controllerPoweredByDI/agent/nftables"
 	"github.com/ccfish2/controllerPoweredByDI/agent/nodeagent"
 	"github.com/ccfish2/controllerPoweredByDI/agent/proxy"
@@ -26,8 +27,16 @@ func main() {
 func run(ctx context.Context) error {
 	nodeName := os.Getenv("NODE_NAME")
 	controllerAddress := os.Getenv("CONTROLLER_ADDRESS")
-	nftBinary := os.Getenv("NFT_BINARY")
-	dryRun, err := envBool("NFTABLES_DRY_RUN", false)
+	backendName := os.Getenv("NODE_AGENT_BACKEND")
+	dryRun := false
+	if backendName == "nftables" {
+		var err error
+		dryRun, err = envBool("NFTABLES_DRY_RUN", false)
+		if err != nil {
+			return err
+		}
+	}
+	backend, backendName, err := selectBackend(backendName, os.Getenv("NFT_BINARY"), dryRun)
 	if err != nil {
 		return err
 	}
@@ -35,12 +44,12 @@ func run(ctx context.Context) error {
 	agent, err := nodeagent.New(
 		nodeName,
 		proxy.NewManager(os.Getenv("ENVOY_ADMIN_ADDRESS")),
-		nftables.NewManager(nftBinary, nil, dryRun),
+		backend,
 	)
 	if err != nil {
 		return err
 	}
-	log.Printf("starting node-agent for node %q, controller %q", nodeName, controllerAddress)
+	log.Printf("starting node-agent for node %q, controller %q, backend %q", nodeName, controllerAddress, backendName)
 	return (&nodeagent.StreamClient{
 		Address:  controllerAddress,
 		NodeName: nodeName,
@@ -58,4 +67,20 @@ func envBool(key string, fallback bool) (bool, error) {
 		return false, fmt.Errorf("parse %s: %w", key, err)
 	}
 	return parsed, nil
+}
+
+// selectBackend applies the single Node Agent backend switch. An empty value
+// deliberately selects eBPF; there is no automatic fallback between backends.
+func selectBackend(name, nftBinary string, nftDryRun bool) (nodeagent.EnforcementBackend, string, error) {
+	if name == "" {
+		name = "ebpf"
+	}
+	switch name {
+	case "ebpf":
+		return ebpf.NewManager(), name, nil
+	case "nftables":
+		return nftables.NewManager(nftBinary, nil, nftDryRun), name, nil
+	default:
+		return nil, name, fmt.Errorf("unsupported NODE_AGENT_BACKEND %q (supported: ebpf, nftables)", name)
+	}
 }

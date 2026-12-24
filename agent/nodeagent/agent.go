@@ -10,41 +10,44 @@ import (
 )
 
 // ProxyManager prepares Envoy configuration before packet redirection changes,
-// then commits removals only after nftables has switched to the new snapshot.
+// then commits removals only after the selected packet-enforcement backend has switched.
 type ProxyManager interface {
 	Prepare(context.Context, sharednp.NodePolicyConfig) error
 	Commit(context.Context, sharednp.NodePolicyConfig) error
 }
 
-type NFTablesManager interface {
+// EnforcementBackend applies the node-specific L3/L4 policy snapshot. Exactly
+// one backend (eBPF or nftables) is selected for a Node Agent process.
+type EnforcementBackend interface {
 	Apply(context.Context, sharednp.NodePolicyConfig) error
 }
 
 type Agent struct {
 	nodeName string
 	proxy    ProxyManager
-	nft      NFTablesManager
+	backend  EnforcementBackend
 
 	mu              sync.Mutex
 	appliedRevision string
 }
 
-func New(nodeName string, proxy ProxyManager, nft NFTablesManager) (*Agent, error) {
+func New(nodeName string, proxy ProxyManager, backend EnforcementBackend) (*Agent, error) {
 	if nodeName == "" {
 		return nil, fmt.Errorf("node name is required")
 	}
 	if proxy == nil {
 		return nil, fmt.Errorf("proxy manager is required")
 	}
-	if nft == nil {
-		return nil, fmt.Errorf("nftables manager is required")
+	if backend == nil {
+		return nil, fmt.Errorf("enforcement backend is required")
 	}
-	return &Agent{nodeName: nodeName, proxy: proxy, nft: nft}, nil
+	return &Agent{nodeName: nodeName, proxy: proxy, backend: backend}, nil
 }
 
 // Apply reconciles a complete node snapshot. The proxy is prepared first so
-// newly redirected traffic never targets an unconfigured listener. nftables
-// switches traffic next; proxy cleanup happens last. Backends must be idempotent.
+// newly redirected traffic never targets an unconfigured listener. The selected
+// enforcement backend switches packet policy next; proxy cleanup happens last.
+// Backends must be idempotent.
 func (a *Agent) Apply(ctx context.Context, config sharednp.NodePolicyConfig) error {
 	if config.NodeName != a.nodeName {
 		return fmt.Errorf("received config for node %q, agent is %q", config.NodeName, a.nodeName)
@@ -60,8 +63,8 @@ func (a *Agent) Apply(ctx context.Context, config sharednp.NodePolicyConfig) err
 	if err := a.proxy.Prepare(ctx, config); err != nil {
 		return fmt.Errorf("prepare proxy config: %w", err)
 	}
-	if err := a.nft.Apply(ctx, config); err != nil {
-		return fmt.Errorf("apply nftables config: %w", err)
+	if err := a.backend.Apply(ctx, config); err != nil {
+		return fmt.Errorf("apply enforcement backend config: %w", err)
 	}
 	if err := a.proxy.Commit(ctx, config); err != nil {
 		return fmt.Errorf("commit proxy config: %w", err)

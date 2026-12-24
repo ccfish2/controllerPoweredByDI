@@ -1,0 +1,31 @@
+# L7 verification case 2: allow DNS lookups and egress to example.com.
+# Replace the kube-dns labels if the cluster uses a different DNS deployment.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: l7-dns-fqdn
+  namespace: np-test-front
+spec:
+  endpointSelector:
+    matchLabels:
+      app: l7-dns-client
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchName: "example.com"
+    - toFQDNs:
+        - matchName: "example.com"
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

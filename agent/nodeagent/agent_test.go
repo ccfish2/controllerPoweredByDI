@@ -19,18 +19,18 @@ func (p proxyStub) Commit(context.Context, sharednp.NodePolicyConfig) error {
 	return nil
 }
 
-type nftStub struct{ calls *[]string }
+type backendStub struct{ calls *[]string }
 
-func (n nftStub) Apply(context.Context, sharednp.NodePolicyConfig) error {
-	*n.calls = append(*n.calls, "nft-apply")
+func (n backendStub) Apply(context.Context, sharednp.NodePolicyConfig) error {
+	*n.calls = append(*n.calls, "backend-apply")
 	return nil
 }
 
-func TestApplyOrdersProxyAndNFTables(t *testing.T) {
+func TestApplyOrdersProxyAndEnforcementBackend(t *testing.T) {
 	var calls []string
-	a, err := New("worker-a", proxyStub{&calls}, nftStub{&calls})
+	a, err := New("worker-a", proxyStub{&calls}, backendStub{&calls})
 	require.NoError(t, err)
 	err = a.Apply(context.Background(), sharednp.NodePolicyConfig{NodeName: "worker-a", Revision: "sha256:one"})
 	require.NoError(t, err)
-	require.Equal(t, []string{"proxy-prepare", "nft-apply", "proxy-commit"}, calls)
+	require.Equal(t, []string{"proxy-prepare", "backend-apply", "proxy-commit"}, calls)
 }

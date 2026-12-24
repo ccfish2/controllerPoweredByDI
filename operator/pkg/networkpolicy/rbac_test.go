@@ -62,3 +62,11 @@ func contains(values []string, value string) bool {
 	}
 	return false
 }
+
+func TestKindEnvClusterRoleGrantsCiliumNetworkPolicyCacheAccess(t *testing.T) {
+	for _, resource := range []string{"ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"} {
+		if !clusterRoleAllows(t, "cilium.io", resource, "get", "list", "watch") {
+			t.Errorf("ClusterRole must grant get, list, and watch on cilium.io/%s", resource)
+		}
+	}
+}

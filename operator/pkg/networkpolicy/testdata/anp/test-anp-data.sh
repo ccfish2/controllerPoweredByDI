@@ -84,8 +84,8 @@ wait_for_reconcile() {
   return 1
 }
 
-verify_agent_nftables() {
-  local pods pod found=0
+verify_agent_backend() {
+  local pods pod found=0 backend="${NODE_AGENT_BACKEND:-ebpf}"
   pods="$(kubectl -n "$AGENT_NAMESPACE" get pods -l "$AGENT_SELECTOR" -o name 2>/dev/null || true)"
   if [[ -z "$pods" ]]; then
     # Fallback for the chart's generated pod names when no selector is supplied.
@@ -94,12 +94,25 @@ verify_agent_nftables() {
   [[ -n "$pods" ]] || { echo "ERROR: no node-agent pods found in namespace ${AGENT_NAMESPACE}. Set NODE_AGENT_SELECTOR if needed." >&2; return 1; }
   while IFS= read -r pod; do
     [[ -n "$pod" ]] || continue
-    if kubectl -n "$AGENT_NAMESPACE" exec "$pod" -c node-agent -- nft list table inet dolphin_np >/dev/null 2>&1; then
-      found=1
-    else
-      echo "ERROR: cannot inspect nft table in ${pod}." >&2
-      return 1
-    fi
+    case "$backend" in
+      nftables)
+        if kubectl -n "$AGENT_NAMESPACE" exec "$pod" -c node-agent -- nft list table inet dolphin_np >/dev/null 2>&1; then
+          found=1
+        else
+          echo "ERROR: cannot inspect nft table in ${pod}." >&2
+          return 1
+        fi
+        ;;
+      ebpf)
+        if kubectl -n "$AGENT_NAMESPACE" exec "$pod" -c node-agent -- sh -c 'test -d /sys/fs/bpf && test -d /sys/fs/bpf/dolphin && find /sys/fs/bpf/dolphin -mindepth 1 -print -quit | grep -q .' ; then
+          found=1
+        else
+          echo "ERROR: eBPF verification requires populated /sys/fs/bpf/dolphin pins in ${pod}; no Dolphin eBPF objects were found." >&2
+          return 1
+        fi
+        ;;
+      *) echo "ERROR: unsupported NODE_AGENT_BACKEND=${backend}; expected ebpf or nftables." >&2; return 1 ;;
+    esac
   done <<<"$pods"
   (( found == 1 ))
 }
@@ -110,8 +123,8 @@ run_positive_case() {
   kubectl apply -f "${FIXTURE_DIR}/${file}"
   kubectl get clusternetworkpolicy "$name" -o yaml >/dev/null
   wait_for_reconcile "$name"
-  verify_agent_nftables
-  echo "[PASS] ${file}: API accepted, controller observed it, and node-agent nftables table is inspectable."
+  verify_agent_backend
+  echo "[PASS] ${file}: API accepted, controller observed it, and selected node-agent backend is inspectable."
   kubectl delete -f "${FIXTURE_DIR}/${file}" --wait=true
   echo
 }
@@ -122,8 +135,8 @@ run_disruptive_case() {
   kubectl apply -f "${FIXTURE_DIR}/${file}"
   kubectl get clusternetworkpolicy "$name" -o yaml >/dev/null
   wait_for_reconcile "$name"
-  verify_agent_nftables
-  echo "[PASS] ${file}: API accepted, controller observed it, and node-agent nftables table is inspectable."
+  verify_agent_backend
+  echo "[PASS] ${file}: API accepted, controller observed it, and selected node-agent backend is inspectable."
   kubectl delete -f "${FIXTURE_DIR}/${file}" --wait=true
   echo
 }
@@ -139,7 +152,7 @@ if (( ALLOW_DISRUPTIVE )); then
   if kubectl apply -f "${FIXTURE_DIR}/tenant_isolate.yaml" >"${WORK_DIR}/tenant-apply.log" 2>&1; then
     kubectl get clusternetworkpolicy tenant-creation-example -o yaml >/dev/null
     wait_for_reconcile tenant-creation-example
-    verify_agent_nftables
+    verify_agent_backend
     echo "[PASS] tenant_isolate.yaml: admitted and observed; inspect controller translation logs for fail-closed handling of the empty peer."
     kubectl delete -f "${FIXTURE_DIR}/tenant_isolate.yaml" --wait=true
   else

@@ -1,12 +1,24 @@
-# Network Policy Agent
+# Node Agent
 
-This directory is the home for the standalone network policy agent described in
-[Issue #42](https://github.com/ccfish2/controllerPoweredByDI/issues/42).
+The Node Agent is one Go process with one selected L3/L4 enforcement backend
+and a Proxy Manager for Envoy configuration.
 
-The agent is intentionally separate from `operator/`: it will consume Kubernetes
-NetworkPolicy and CiliumNetworkPolicy resources, compile them into a dataplane-neutral
-policy representation, and enforce that representation through a host backend (initially
-iptables). It must not depend on the operator's controller lifecycle.
+## Backend selection
 
-No agent implementation is moved here yet because the current repository snapshot does
-not contain a network-policy compiler or iptables enforcement implementation to relocate.
+Set `NODE_AGENT_BACKEND=ebpf` (the default) or `NODE_AGENT_BACKEND=nftables`.
+The selection is exclusive; there is no automatic fallback. `nftables` remains
+the currently implemented backend. `agent/ebpf` is currently a fail-closed
+scaffold and returns an explicit not-implemented error until eBPF program
+loading, hook attachment, identity maps and policy maps are implemented.
+
+## Intended responsibilities
+
+- eBPF: kernel L3/L4 enforcement and redirect/mark decisions for traffic that
+  requires L7 inspection.
+- nftables: compatibility L3/L4 backend selected explicitly.
+- Proxy Manager + Envoy sidecar: application-layer HTTP/gRPC and DNS-aware
+  enforcement when the policy requires it.
+
+The policy controller sends backend-independent node snapshots over the
+existing gRPC stream. The Node Agent must only acknowledge a revision after the
+selected packet backend and any required proxy configuration have been applied.
