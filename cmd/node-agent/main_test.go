@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 
+	"github.com/ccfish2/controllerPoweredByDI/agent/ebpf"
+	"github.com/ccfish2/controllerPoweredByDI/agent/nftables"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,4 +34,24 @@ func TestEnvBool(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestSelectBackendDefaultsToEBPF(t *testing.T) {
+	backend, name, err := selectBackend("", "", false)
+	require.NoError(t, err)
+	require.Equal(t, "ebpf", name)
+	require.IsType(t, (*ebpf.Manager)(nil), backend)
+}
+
+func TestSelectBackendCanEnableNFTables(t *testing.T) {
+	backend, name, err := selectBackend("nftables", "nft", true)
+	require.NoError(t, err)
+	require.Equal(t, "nftables", name)
+	require.IsType(t, (*nftables.Manager)(nil), backend)
+}
+
+func TestSelectBackendRejectsUnknownBackend(t *testing.T) {
+	backend, _, err := selectBackend("iptables", "", false)
+	require.Error(t, err)
+	require.Nil(t, backend)
 }

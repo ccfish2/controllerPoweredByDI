@@ -1,0 +1,23 @@
+# L7 verification case 1: only GET /allowed is permitted to the selected API.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: l7-http-method-path
+  namespace: np-test-db
+spec:
+  endpointSelector:
+    matchLabels:
+      app: l7-http-server
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": np-test-front
+            app: l7-http-client
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+          rules:
+            http:
+              - method: GET
+                path: "/allowed"

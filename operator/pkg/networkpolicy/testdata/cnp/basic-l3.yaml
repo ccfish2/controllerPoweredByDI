@@ -1,0 +1,18 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: cnp-basic-l3
+  namespace: np-test-db
+spec:
+  endpointSelector:
+    matchLabels:
+      role: db
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": np-test-front
+            role: approved-client
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP

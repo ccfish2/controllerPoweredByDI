@@ -1,0 +1,94 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: np-test-db
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: np-test-front
+---
+apiVersion: ConfigMap
+metadata:
+  name: l7-http-server-config
+  namespace: np-test-db
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      location / {
+        default_type text/plain;
+        return 200 "ok\n";
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: l7-http-server
+  namespace: np-test-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: l7-http-server
+  template:
+    metadata:
+      labels:
+        app: l7-http-server
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+      volumes:
+        - name: config
+          configMap:
+            name: l7-http-server-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: l7-http-server
+  namespace: np-test-db
+spec:
+  selector:
+    app: l7-http-server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: l7-http-client
+  namespace: np-test-front
+  labels:
+    app: l7-http-client
+spec:
+  restartPolicy: Always
+  containers:
+    - name: netshoot
+      image: nicolaka/netshoot:latest
+      command: ["sh", "-c", "sleep infinity"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: l7-dns-client
+  namespace: np-test-front
+  labels:
+    app: l7-dns-client
+spec:
+  restartPolicy: Always
+  containers:
+    - name: netshoot
+      image: nicolaka/netshoot:latest
+      command: ["sh", "-c", "sleep infinity"]
