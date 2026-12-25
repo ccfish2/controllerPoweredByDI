@@ -23,3 +23,8 @@ NetworkPolicy enforcement backend.
 The policy controller sends backend-independent node snapshots over the
 existing gRPC stream. The Node Agent must only acknowledge a revision after the
 selected packet backend and any required proxy configuration have been applied.
+
+vagrant@dp:~$ sudo mkdir -p /sys/fs/bpf/dolphin
+vagrant@dp:~$ sudo chown root:root /sys/fs/bpf/dolphin
+vagrant@dp:~$ sudo chmod 700 /sys/fs/bpf/dolphin
+vagrant@dp:~$ 

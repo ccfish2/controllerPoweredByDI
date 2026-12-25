@@ -12,6 +12,7 @@ import (
 
 	sharednp "github.com/ccfish2/controllerPoweredByDI/shared/networkpolicy"
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/rlimit"
 	"github.com/vishvananda/netlink"
 )
 
@@ -145,6 +146,11 @@ func (m *Manager) load() error {
 			replacements[name] = existing
 		}
 	}
+
+	if err := rlimit.RemoveMemlock(); err != nil {
+		return fmt.Errorf("remove memlock limit: %w", err)
+	}
+
 	collection, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
 		Maps: ebpf.MapOptions{PinPath: m.PinPath}, MapReplacements: replacements,
 	})
