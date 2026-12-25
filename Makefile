@@ -17,6 +17,7 @@ NODE_AGENT_IMAGE_REPOSITORY ?= docker.io/jimin1/dolphin-node-agent
 NODE_AGENT_IMAGE_TAG ?= $(IMAGE_TAG)
 
 PLATFORMS ?= linux/amd64,linux/arm64
+BPF_ARCH ?= $(shell if [ "$$(uname -m)" = "aarch64" ]; then echo arm64; else echo amd64; fi)
 
 .PHONY: docker-image-multiarch docker-node-agent-image-multiarch
 test-node-agent:
@@ -46,7 +47,7 @@ docker-image-multiarch: dolphin-operator-generic
 		-t $(IMAGE_REPOSITORY):$(IMAGE_TAG) \
 		--push .
 
-docker-node-agent-image-multiarch: node-agent
+docker-node-agent-image-multiarch:
 	docker buildx build \
 		--platform $(PLATFORMS) \
 		-f images/Dockerfile.node-agent \
@@ -64,6 +65,8 @@ $(OPERATOR_TARGETS):
 	go build -race -tags "$(GO_TAGS_FLAGS)" -o $@ .
 
 node-agent:
+	@echo "Building CO-RE eBPF object for $(BPF_ARCH)"
+	CLANG=clang BPF_ARCH=$(BPF_ARCH) ./agent/ebpf/build.sh build/ebpf
 	@echo "Building node-agent (selectable eBPF/nftables backend + proxy manager)"
 	CGO_ENABLED=0 go build -o $@ ./cmd/node-agent
 
