@@ -50,3 +50,15 @@ selected packet backend and any required proxy configuration have been applied.
 The eBPF manager also reconciles workload-veth attachments every two seconds so
 Pods created after a policy revision receive TC hooks without requiring a new
 policy event.
+
+### Linux 5.4 verifier compatibility
+
+The TC implementation keeps packet parsing and policy evaluation in separate
+BPF-to-BPF subprograms. Policy evaluation performs one bounded walk over the
+endpoint's sorted rule list instead of independently walking that list once
+per policy tier. Prefix and rule matching are separate subprograms as well,
+which avoids duplicating their branch-heavy logic in both TC entry points.
+These changes reduce verifier state exploration on older kernels while
+preserving the existing userspace rule ordering and generation-switched map
+contract. The implementation still enforces the documented 256-rule-per-
+endpoint limit; oversized snapshots are rejected by the Go manager.

@@ -75,7 +75,7 @@ struct {
     __type(value, __u32);
 } active_generation SEC(".maps");
 
-static __always_inline int prefix_match(const __u8 *addr, const __u8 *prefix, __u32 bits)
+static __attribute__((noinline)) int prefix_match(const __u8 *addr, const __u8 *prefix, __u32 bits)
 {
     __u32 bytes = bits >> 3;
     __u32 rem = bits & 7;
@@ -92,87 +92,115 @@ static __always_inline int prefix_match(const __u8 *addr, const __u8 *prefix, __
     return 1;
 }
 
-static __always_inline int rule_matches(struct rule_value *r, __u32 direction,
-                                         __u8 *peer, __u32 family,
-                                         __u32 protocol, __u32 port)
+/* Packet attributes passed to the policy evaluator. Keeping this as one
+ * argument permits a real BPF-to-BPF call on kernels supported by this agent. */
+struct eval_context {
+    struct ip_key endpoint;
+    __u8 peer[16];
+    __u32 direction;
+    __u32 family;
+    __u32 protocol;
+    __u32 port;
+    __u32 fragmented;
+};
+
+static __attribute__((noinline)) int rule_matches(struct rule_value *r,
+                                                struct eval_context *ctx)
 {
-    if (r->direction != direction || r->family != family)
+    if (r->direction != ctx->direction || r->family != ctx->family)
         return 0;
-    if (!prefix_match(peer, r->peer, r->peer_prefix))
+    if (!prefix_match(ctx->peer, r->peer, r->peer_prefix))
         return 0;
-    if (r->protocol && r->protocol != protocol)
+    if (r->protocol && r->protocol != ctx->protocol)
         return 0;
-    if (r->port_start && (port < r->port_start || port > r->port_end))
+    if (r->port_start &&
+        (ctx->port < r->port_start || ctx->port > r->port_end))
         return 0;
     return 1;
 }
 
-/* Returns 1 allow, 0 drop, -1 no decision. */
-static __always_inline int evaluate(__u32 direction,
-                                     struct ip_key *endpoint, __u8 *peer,
-                                     __u32 family, __u32 protocol, __u32 port,
-                                     __u32 fragmented)
+/* Returns 1 allow, 0 drop, -1 no decision.
+ *
+ * Deliberately use one bounded rule walk. The previous implementation walked
+ * the same 256-entry map independently for Admin, standard, and Baseline
+ * tiers. On older kernels this multiplied verifier state exploration. Rules
+ * are sorted by tier/priority/order by the userspace compiler, so one walk
+ * preserves first-match ordering while accumulating standard NP allows.
+ */
+static __attribute__((noinline)) int evaluate(struct eval_context *ctx)
 {
-    __u32 zero = 0, *generation = bpf_map_lookup_elem(&active_generation, &zero);
+    __u32 zero = 0;
+    __u32 *generation = bpf_map_lookup_elem(&active_generation, &zero);
     if (!generation)
         return -1;
-    __u32 gen = *generation;
-    struct ip_key epkey = *endpoint;
-    epkey.generation = gen;
+
+    struct ip_key epkey = ctx->endpoint;
+    epkey.generation = *generation;
     struct endpoint_value *ep = bpf_map_lookup_elem(&endpoints, &epkey);
     if (!ep)
         return -1;
-    /* No fragment cache is maintained; fail closed only for policy endpoints. */
-    if (fragmented)
+
+    /* No fragment cache is maintained; fail closed for selected endpoints. */
+    if (ctx->fragmented)
         return 0;
+
     __u32 *count = bpf_map_lookup_elem(&rule_counts, &epkey);
     __u32 rule_count = count ? *count : 0;
-
-    __u32 i;
-    /* Rules are indexed per endpoint, avoiding a cluster-wide scan per packet. */
-    for (i = 0; i < MAX_RULES_PER_ENDPOINT && i < rule_count; i++) {
-        struct rule_key key = {.endpoint = epkey, .index = i};
-        struct rule_value *r = bpf_map_lookup_elem(&rules, &key);
-        if (!r || r->tier != TIER_ADMIN)
-            continue;
-        if (!rule_matches(r, direction, peer, family, protocol, port))
-            continue;
-        if (r->action == ACTION_ALLOW)
-            return 1;
-        if (r->action == ACTION_DENY)
-            return 0;
-        if (r->action == ACTION_PASS)
-            break;
-    }
-
-    if (direction == DIR_INGRESS && (ep->flags & EP_INGRESS_ISOLATED)) {
-        for (i = 0; i < MAX_RULES_PER_ENDPOINT && i < rule_count; i++) {
-            struct rule_key key = {.endpoint = epkey, .index = i};
-            struct rule_value *r = bpf_map_lookup_elem(&rules, &key);
-            if (!r || r->tier != TIER_STANDARD)
-                continue;
-            if (rule_matches(r, direction, peer, family, protocol, port) &&
-                r->action == ACTION_ALLOW)
-                return 1;
-        }
+    if (rule_count > MAX_RULES_PER_ENDPOINT)
         return 0;
-    }
 
-    for (i = 0; i < MAX_RULES_PER_ENDPOINT && i < rule_count; i++) {
+    int standard_allow = 0;
+    int admin_finished = 0;
+    int baseline_finished = 0;
+    int baseline_decision = -1;
+
+#pragma clang loop unroll(disable)
+    for (__u32 i = 0; i < MAX_RULES_PER_ENDPOINT; i++) {
+        if (i >= rule_count)
+            break;
+
         struct rule_key key = {.endpoint = epkey, .index = i};
         struct rule_value *r = bpf_map_lookup_elem(&rules, &key);
-        if (!r || r->tier != TIER_BASELINE)
+        if (!r)
             continue;
-        if (!rule_matches(r, direction, peer, family, protocol, port))
+
+        if (r->tier == TIER_ADMIN) {
+            if (admin_finished || !rule_matches(r, ctx))
+                continue;
+            if (r->action == ACTION_ALLOW)
+                return 1;
+            if (r->action == ACTION_DENY)
+                return 0;
+            if (r->action == ACTION_PASS)
+                admin_finished = 1;
             continue;
-        if (r->action == ACTION_ALLOW)
-            return 1;
-        if (r->action == ACTION_DENY)
-            return 0;
-        if (r->action == ACTION_PASS)
-            break;
+        }
+
+        if (r->tier == TIER_STANDARD) {
+            if (ctx->direction == DIR_INGRESS &&
+                (ep->flags & EP_INGRESS_ISOLATED) &&
+                rule_matches(r, ctx) && r->action == ACTION_ALLOW)
+                standard_allow = 1;
+            continue;
+        }
+
+        if (r->tier == TIER_BASELINE && !baseline_finished &&
+            rule_matches(r, ctx)) {
+            if (r->action == ACTION_ALLOW)
+                baseline_decision = 1;
+            else if (r->action == ACTION_DENY)
+                baseline_decision = 0;
+            baseline_finished = 1;
+        }
     }
-    return -1;
+
+    /* Standard NetworkPolicy isolation is an independent deny boundary and
+     * cannot be overridden by a Baseline policy. */
+    if (ctx->direction == DIR_INGRESS &&
+        (ep->flags & EP_INGRESS_ISOLATED))
+        return standard_allow ? 1 : 0;
+
+    return baseline_decision;
 }
 
 static __always_inline int parse_l4(void *data, void *data_end, __u8 proto,
@@ -192,16 +220,15 @@ static __always_inline int parse_l4(void *data, void *data_end, __u8 proto,
     return 0;
 }
 
-static __always_inline int handle(struct __sk_buff *skb, __u32 direction)
+static __attribute__((noinline)) int handle(struct __sk_buff *skb, __u32 direction)
 {
     void *data = (void *)(long)skb->data;
     void *end = (void *)(long)skb->data_end;
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > end) return TC_ACT_SHOT;
     __u16 type = __builtin_bswap16(eth->h_proto);
-    struct ip_key endpoint = {};
-    __u8 peer[16] = {};
-    __u32 family = 0, protocol = 0, port = 0, fragmented = 0;
+    struct eval_context ctx = {};
+    ctx.direction = direction;
     __u8 l4proto = 0;
 
     if (type == ETH_P_IP) {
@@ -209,25 +236,25 @@ static __always_inline int handle(struct __sk_buff *skb, __u32 direction)
         if ((void *)(ip + 1) > end || ip->ihl < 5) return TC_ACT_SHOT;
         __u32 ihl = ip->ihl * 4;
         if ((void *)ip + ihl > end) return TC_ACT_SHOT;
-        family = 4;
-        __builtin_memcpy(endpoint.addr, direction == DIR_INGRESS ?
+        ctx.family = 4;
+        __builtin_memcpy(ctx.endpoint.addr, direction == DIR_INGRESS ?
                          &ip->daddr : &ip->saddr, 4);
-        __builtin_memcpy(peer, direction == DIR_INGRESS ?
+        __builtin_memcpy(ctx.peer, direction == DIR_INGRESS ?
                          &ip->saddr : &ip->daddr, 4);
         l4proto = ip->protocol;
         if ((__builtin_bswap16(ip->frag_off) & 0x1fff) != 0) {
-            fragmented = 1;
-            protocol = l4proto;
-        } else if (parse_l4((void *)ip + ihl, end, l4proto, &protocol, &port) < 0) {
+            ctx.fragmented = 1;
+            ctx.protocol = l4proto;
+        } else if (parse_l4((void *)ip + ihl, end, l4proto, &ctx.protocol, &ctx.port) < 0) {
             return TC_ACT_SHOT;
         }
     } else if (type == ETH_P_IPV6) {
         struct ipv6hdr *ip6 = data + sizeof(*eth);
         if ((void *)(ip6 + 1) > end) return TC_ACT_SHOT;
-        family = 6;
-        __builtin_memcpy(endpoint.addr, direction == DIR_INGRESS ?
+        ctx.family = 6;
+        __builtin_memcpy(ctx.endpoint.addr, direction == DIR_INGRESS ?
                          &ip6->daddr : &ip6->saddr, 16);
-        __builtin_memcpy(peer, direction == DIR_INGRESS ?
+        __builtin_memcpy(ctx.peer, direction == DIR_INGRESS ?
                          &ip6->saddr : &ip6->daddr, 16);
         l4proto = ip6->nexthdr;
         void *l4 = (void *)(ip6 + 1);
@@ -248,10 +275,10 @@ static __always_inline int handle(struct __sk_buff *skb, __u32 direction)
                 struct dolphin_frag_hdr { __u8 nexthdr; __u8 reserved; __be16 frag_off; __be32 identification; } *frag = l4;
                 if ((void *)(frag + 1) > end) return TC_ACT_SHOT;
                 if ((__builtin_bswap16(frag->frag_off) & 0xfff8) != 0)
-                    fragmented = 1;
+                    ctx.fragmented = 1;
                 l4proto = frag->nexthdr;
                 l4 += sizeof(*frag);
-                if (fragmented)
+                if (ctx.fragmented)
                     break;
             } else if (l4proto == IPPROTO_AH) {
                 struct ip_auth_hdr *ah = l4;
@@ -267,18 +294,18 @@ static __always_inline int handle(struct __sk_buff *skb, __u32 direction)
         if (l4proto == IPPROTO_HOPOPTS || l4proto == IPPROTO_ROUTING ||
             l4proto == IPPROTO_DSTOPTS || l4proto == IPPROTO_FRAGMENT ||
             l4proto == IPPROTO_AH) {
-            fragmented = 1; /* Deep extension chain: selected endpoints fail closed. */
-            protocol = l4proto;
-        } else if (fragmented) {
-            protocol = l4proto;
-        } else if (parse_l4(l4, end, l4proto, &protocol, &port) < 0) {
+            ctx.fragmented = 1; /* Deep extension chain: selected endpoints fail closed. */
+            ctx.protocol = l4proto;
+        } else if (ctx.fragmented) {
+            ctx.protocol = l4proto;
+        } else if (parse_l4(l4, end, l4proto, &ctx.protocol, &ctx.port) < 0) {
             return TC_ACT_SHOT;
         }
     } else {
         return TC_ACT_OK;
     }
-    endpoint.family = family;
-    int verdict = evaluate(direction, &endpoint, peer, family, protocol, port, fragmented);
+    ctx.endpoint.family = ctx.family;
+    int verdict = evaluate(&ctx);
     return verdict == 0 ? TC_ACT_SHOT : TC_ACT_OK;
 }
 
