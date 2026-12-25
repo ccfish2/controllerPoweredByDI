@@ -1,5 +1,6 @@
-ARG GOLANG_IMAGE=golang:1.27.1-alpine
+ARG GOLANG_IMAGE=golang:1.27.1-bookworm
 FROM --platform=${BUILDPLATFORM} ${GOLANG_IMAGE} AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev file && rm -rf /var/lib/apt/lists/*
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -7,11 +8,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN mkdir -p /out
+RUN CLANG=clang BPF_ARCH=${TARGETARCH} ./agent/ebpf/build.sh /out/ebpf
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/node-agent ./cmd/node-agent
 
 FROM alpine:3.22 AS release
 RUN apk add --no-cache ca-certificates nftables && \
     mkdir -p /var/lib/dolphin-node-agent && chmod 0700 /var/lib/dolphin-node-agent
 COPY --from=builder /out/node-agent /usr/bin/node-agent
+COPY --from=builder /out/ebpf/dolphin_bpfel.o /usr/lib/dolphin/dolphin_bpfel.o
 USER 0:0
 ENTRYPOINT ["/usr/bin/node-agent"]

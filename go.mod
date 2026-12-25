@@ -3,6 +3,8 @@ module github.com/ccfish2/controllerPoweredByDI
 go 1.27.1
 
 require (
+	github.com/cilium/ebpf v0.19.0
+	github.com/vishvananda/netlink v1.3.1
 	github.com/aws/aws-sdk-go-v2/config v1.32.25
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.104.0
 	github.com/bombsimon/logrusr/v4 v4.1.0

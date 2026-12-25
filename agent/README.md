@@ -7,14 +7,15 @@ and a Proxy Manager for Envoy configuration.
 
 Set `NODE_AGENT_BACKEND=ebpf` (the default) or `NODE_AGENT_BACKEND=nftables`.
 The selection is exclusive; there is no automatic fallback. `nftables` remains
-the currently implemented backend. `agent/ebpf` is currently a fail-closed
-scaffold and returns an explicit not-implemented error until eBPF program
-loading, hook attachment, identity maps and policy maps are implemented.
+the currently implemented backend. `agent/ebpf` now contains a CO-RE TC loader,
+per-veth ingress/egress attachment lifecycle, and a pinned interface verdict map.
+The shipped TC program is currently pass-through only. Non-empty policy snapshots
+return an explicit error and are not acknowledged; this is not yet a production
+NetworkPolicy enforcement backend.
 
 ## Intended responsibilities
 
-- eBPF: kernel L3/L4 enforcement and redirect/mark decisions for traffic that
-  requires L7 inspection.
+- eBPF: CO-RE TC program loading, per-veth attachment lifecycle and the kernel map foundation. Policy translation and L3/L4 deny/allow rules remain the next implementation milestone.
 - nftables: compatibility L3/L4 backend selected explicitly.
 - Proxy Manager + Envoy sidecar: application-layer HTTP/gRPC and DNS-aware
   enforcement when the policy requires it.

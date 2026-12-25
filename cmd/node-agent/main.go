@@ -40,6 +40,13 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if closer, ok := backend.(interface{ Close() error }); ok {
+		defer func() {
+			if closeErr := closer.Close(); closeErr != nil {
+				log.Printf("close %s backend: %v", backendName, closeErr)
+			}
+		}()
+	}
 
 	agent, err := nodeagent.New(
 		nodeName,
