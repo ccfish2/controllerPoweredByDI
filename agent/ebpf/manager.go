@@ -4,11 +4,15 @@ package ebpf
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -92,26 +96,40 @@ func NewManager() *Manager {
 }
 
 func (m *Manager) Apply(ctx context.Context, config sharednp.NodePolicyConfig) error {
+	slog.Info("eBPF policy apply started",
+		"node", config.NodeName,
+		"revision", config.Revision,
+		"policies", len(config.Policies),
+	)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := validatePolicySnapshot(config); err != nil {
+		slog.Error("eBPF policy snapshot validation failed", "error", err)
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.load(); err != nil {
+		slog.Error("eBPF collection initialization failed", "error", err)
 		return err
 	}
 	// Install the new generation before attaching newly discovered veths. The
 	// active map swap is atomic; any newly attached hook therefore sees policy.
 	if err := m.installSnapshot(ctx, config); err != nil {
+		slog.Error("eBPF policy snapshot installation failed", "error", err)
 		return err
 	}
 	if err := m.syncLinksLocked(); err != nil {
+		slog.Error("eBPF TC link reconciliation failed", "error", err)
 		return err
 	}
 	m.startLinkMonitorLocked()
+	slog.Info("eBPF policy apply completed",
+		"node", config.NodeName,
+		"revision", config.Revision,
+		"attached_veths", len(m.attached),
+	)
 	return nil
 }
 
@@ -125,6 +143,10 @@ func (m *Manager) syncLinksLocked() error {
 		index := link.Attrs().Index
 		current[index] = struct{}{}
 		if _, ok := m.attached[index]; !ok {
+			slog.Info("attaching eBPF TC programs to workload veth",
+				"interface", link.Attrs().Name,
+				"ifindex", index,
+			)
 			if err := attachPair(link, m.collection.Programs["dolphin_ingress"], m.collection.Programs["dolphin_egress"]); err != nil {
 				return fmt.Errorf("attach TC programs to %s (ifindex %d): %w", link.Attrs().Name, index, err)
 			}
@@ -222,6 +244,13 @@ func (m *Manager) installSnapshot(ctx context.Context, config sharednp.NodePolic
 		}
 		totalRules += len(rules)
 	}
+	slog.Info("eBPF policy snapshot compiled",
+		"node", config.NodeName,
+		"revision", config.Revision,
+		"generation", newGen,
+		"endpoint_count", len(endpoints),
+		"rule_count", totalRules,
+	)
 	if totalRules > maxRulesTotal {
 		return fmt.Errorf("snapshot requires %d eBPF rules; maximum is %d", totalRules, maxRulesTotal)
 	}
@@ -571,29 +600,61 @@ func (m *Manager) load() error {
 	if m.collection != nil {
 		return nil
 	}
-	if _, err := os.Stat(m.ObjectPath); err != nil {
+
+	info, err := os.Stat(m.ObjectPath)
+	if err != nil {
 		return fmt.Errorf("CO-RE eBPF object %q unavailable: %w", m.ObjectPath, err)
 	}
+	sum, err := hashFile(m.ObjectPath)
+	if err != nil {
+		return fmt.Errorf("hash CO-RE eBPF object %q: %w", m.ObjectPath, err)
+	}
+	slog.Info("eBPF object found",
+		"path", m.ObjectPath,
+		"size_bytes", info.Size(),
+		"sha256", sum,
+		"process_arch", runtime.GOARCH,
+		"pin_path", m.PinPath,
+	)
+
 	spec, err := ebpf.LoadCollectionSpec(m.ObjectPath)
 	if err != nil {
 		return fmt.Errorf("read CO-RE object: %w", err)
 	}
 	for _, name := range []string{"dolphin_ingress", "dolphin_egress"} {
-		if spec.Programs[name] == nil {
+		prog := spec.Programs[name]
+		if prog == nil {
 			return fmt.Errorf("CO-RE object missing program %s", name)
 		}
+		slog.Info("eBPF program spec",
+			"name", name,
+			"type", prog.Type,
+			"instructions", len(prog.Instructions),
+			"license", spec.License,
+		)
 	}
 	for _, name := range []string{"endpoints", "rules", "rule_counts", "active_generation"} {
-		if spec.Maps[name] == nil {
+		mp := spec.Maps[name]
+		if mp == nil {
 			return fmt.Errorf("CO-RE object missing map %s", name)
 		}
+		slog.Info("eBPF map spec",
+			"name", name,
+			"type", mp.Type,
+			"key_size", mp.KeySize,
+			"value_size", mp.ValueSize,
+			"max_entries", mp.MaxEntries,
+			"pinning", mp.Pinning,
+		)
 	}
+
 	if err := os.MkdirAll(m.PinPath, 0700); err != nil {
 		return fmt.Errorf("create BPF pin directory: %w", err)
 	}
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return fmt.Errorf("remove memlock limit: %w", err)
 	}
+
 	replacements := map[string]*ebpf.Map{}
 	for name := range spec.Maps {
 		path := m.PinPath + "/" + name
@@ -603,14 +664,43 @@ func (m *Manager) load() error {
 				return fmt.Errorf("open pinned map %s: %w", path, e)
 			}
 			replacements[name] = pinned
+			slog.Info("reusing pinned eBPF map", "name", name, "path", path)
+		} else if !errors.Is(e, os.ErrNotExist) {
+			for _, v := range replacements {
+				v.Close()
+			}
+			return fmt.Errorf("stat pinned map %s: %w", path, e)
 		}
 	}
-	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{Maps: ebpf.MapOptions{PinPath: m.PinPath}, MapReplacements: replacements})
+
+	programOptions := ebpf.ProgramOptions{
+		LogLevel:     ebpf.LogLevelInstruction,
+		LogSizeStart: 16 * 1024 * 1024,
+	}
+	disableVerifierLog := os.Getenv("EBPF_DISABLE_VERIFIER_LOG") == "1" ||
+		os.Getenv("EBPF_DISABLE_VERIFIER_LOG") == "true"
+	if disableVerifierLog {
+		// Diagnostic switch: bypasses the verifier log buffer entirely. This
+		// isolates verifier-log handling from the actual BPF_PROG_LOAD request.
+		programOptions.LogDisabled = true
+	}
+	slog.Info("loading eBPF collection",
+		"verifier_log_disabled", disableVerifierLog,
+		"verifier_log_level", programOptions.LogLevel,
+		"verifier_log_size_start", programOptions.LogSizeStart,
+		"map_replacements", len(replacements),
+	)
+
+	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
+		Maps:            ebpf.MapOptions{PinPath: m.PinPath},
+		MapReplacements: replacements,
+		Programs:        programOptions,
+	})
 	if err != nil {
 		for _, v := range replacements {
 			v.Close()
 		}
-		return fmt.Errorf("load CO-RE collection (check BPF capabilities and BTF): %w", err)
+		return fmt.Errorf("load CO-RE collection (check BPF capabilities, BTF, and verifier log compatibility): %w", err)
 	}
 	for _, v := range replacements {
 		v.Close()
@@ -620,7 +710,24 @@ func (m *Manager) load() error {
 	m.rules = coll.Maps["rules"]
 	m.counts = coll.Maps["rule_counts"]
 	m.active = coll.Maps["active_generation"]
+	slog.Info("eBPF collection loaded successfully",
+		"programs", len(coll.Programs),
+		"maps", len(coll.Maps),
+	)
 	return nil
+}
+
+func hashFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func podVethLinks() ([]netlink.Link, error) {
