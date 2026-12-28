@@ -74,3 +74,20 @@ else
     exit 1
   fi
 fi
+
+# namespace/np-test-db unchanged
+# namespace/np-test-front unchanged
+# configmap/l7-http-server-config created
+# deployment.apps/l7-http-server created
+# service/l7-http-server created
+# pod/l7-http-client created
+# pod/l7-dns-client created
+# Waiting for deployment "l7-http-server" rollout to finish: 0 out of 1 new replicas have been updated...
+# Waiting for deployment "l7-http-server" rollout to finish: 0 of 1 updated replicas are available...
+# deployment "l7-http-server" successfully rolled out
+# pod/l7-http-client condition met
+# pod/l7-dns-client condition met
+# ciliumnetworkpolicy.cilium.io/l7-dns-fqdn created
+# PASS: DNS lookup for example.com received a DNS response.
+# FAIL: DNS lookup for non-permitted example.net unexpectedly succeeded.
+

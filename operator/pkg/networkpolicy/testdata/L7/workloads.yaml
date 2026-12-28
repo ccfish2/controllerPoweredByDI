@@ -9,6 +9,7 @@ metadata:
   name: np-test-front
 ---
 apiVersion: ConfigMap
+kind: ConfigMap
 metadata:
   name: l7-http-server-config
   namespace: np-test-db
