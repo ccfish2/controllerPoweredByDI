@@ -310,7 +310,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      role: db
+      app: postgres
   policyTypes:
   - Ingress
 EOF
