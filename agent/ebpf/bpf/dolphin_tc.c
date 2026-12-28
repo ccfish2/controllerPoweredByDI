@@ -10,7 +10,7 @@
 #include <linux/pkt_cls.h>
 #include <bpf/bpf_helpers.h>
 
-#define MAX_RULES_PER_ENDPOINT 256
+#define MAX_RULES_PER_ENDPOINT 5
 #define DIR_INGRESS 1
 #define DIR_EGRESS 2
 #define TIER_ADMIN 0
@@ -75,21 +75,77 @@ struct {
     __type(value, __u32);
 } active_generation SEC(".maps");
 
-static __attribute__((noinline)) int prefix_match(const __u8 *addr, const __u8 *prefix, __u32 bits)
+static __attribute__((always_inline)) int prefix_match(
+    const __u8 *addr,
+    const __u8 *prefix,
+    __u32 bits)
 {
-    __u32 bytes = bits >> 3;
-    __u32 rem = bits & 7;
-    __u32 i;
-    for (i = 0; i < 16; i++) {
-        if (i < bytes && addr[i] != prefix[i])
-            return 0;
-    }
-    if (rem && bytes < 16) {
-        __u8 mask = (__u8)(0xff << (8 - rem));
-        if ((addr[bytes] & mask) != (prefix[bytes] & mask))
-            return 0;
-    }
-    return 1;
+    if (bits > 128)
+        return 0;
+
+    __u32 a0, a1, a2, a3;
+    __u32 p0, p1, p2, p3;
+
+    /*
+     * Fixed-offset loads only.
+     * Convert each word to network byte order so that
+     * prefix bits are compared from the most significant bit.
+     */
+    __builtin_memcpy(&a0, addr + 0, 4);
+    __builtin_memcpy(&a1, addr + 4, 4);
+    __builtin_memcpy(&a2, addr + 8, 4);
+    __builtin_memcpy(&a3, addr + 12, 4);
+
+    __builtin_memcpy(&p0, prefix + 0, 4);
+    __builtin_memcpy(&p1, prefix + 4, 4);
+    __builtin_memcpy(&p2, prefix + 8, 4);
+    __builtin_memcpy(&p3, prefix + 12, 4);
+
+    a0 = __builtin_bswap32(a0);
+    a1 = __builtin_bswap32(a1);
+    a2 = __builtin_bswap32(a2);
+    a3 = __builtin_bswap32(a3);
+
+    p0 = __builtin_bswap32(p0);
+    p1 = __builtin_bswap32(p1);
+    p2 = __builtin_bswap32(p2);
+    p3 = __builtin_bswap32(p3);
+
+    __u32 n0 = bits > 32 ? 32 : bits;
+    bits -= n0;
+
+    __u32 n1 = bits > 32 ? 32 : bits;
+    bits -= n1;
+
+    __u32 n2 = bits > 32 ? 32 : bits;
+    bits -= n2;
+
+    __u32 n3 = bits;
+
+    __u32 m0 = n0 == 0 ? 0 :
+               n0 == 32 ? 0xffffffffU :
+               0xffffffffU << (32 - n0);
+
+    __u32 m1 = n1 == 0 ? 0 :
+               n1 == 32 ? 0xffffffffU :
+               0xffffffffU << (32 - n1);
+
+    __u32 m2 = n2 == 0 ? 0 :
+               n2 == 32 ? 0xffffffffU :
+               0xffffffffU << (32 - n2);
+
+    __u32 m3 = n3 == 0 ? 0 :
+               n3 == 32 ? 0xffffffffU :
+               0xffffffffU << (32 - n3);
+
+    __u32 diff = 0;
+
+    diff |= (a0 ^ p0) & m0;
+    diff |= (a1 ^ p1) & m1;
+    diff |= (a2 ^ p2) & m2;
+    diff |= (a3 ^ p3) & m3;
+
+    return diff == 0;
 }
 
 /* Packet attributes passed to the policy evaluator. Keeping this as one
@@ -130,13 +186,17 @@ static __attribute__((noinline)) int rule_matches(struct rule_value *r,
 static __attribute__((noinline)) int evaluate(struct eval_context *ctx)
 {
     __u32 zero = 0;
-    __u32 *generation = bpf_map_lookup_elem(&active_generation, &zero);
+
+    __u32 *generation =
+        bpf_map_lookup_elem(&active_generation, &zero);
     if (!generation)
         return -1;
 
     struct ip_key epkey = ctx->endpoint;
     epkey.generation = *generation;
-    struct endpoint_value *ep = bpf_map_lookup_elem(&endpoints, &epkey);
+
+    struct endpoint_value *ep =
+        bpf_map_lookup_elem(&endpoints, &epkey);
     if (!ep)
         return -1;
 
@@ -146,6 +206,7 @@ static __attribute__((noinline)) int evaluate(struct eval_context *ctx)
 
     __u32 *count = bpf_map_lookup_elem(&rule_counts, &epkey);
     __u32 rule_count = count ? *count : 0;
+
     if (rule_count > MAX_RULES_PER_ENDPOINT)
         return 0;
 
@@ -154,51 +215,75 @@ static __attribute__((noinline)) int evaluate(struct eval_context *ctx)
     int baseline_finished = 0;
     int baseline_decision = -1;
 
-#pragma clang loop unroll(disable)
+#pragma unroll
     for (__u32 i = 0; i < MAX_RULES_PER_ENDPOINT; i++) {
         if (i >= rule_count)
-            break;
+            continue;
 
-        struct rule_key key = {.endpoint = epkey, .index = i};
-        struct rule_value *r = bpf_map_lookup_elem(&rules, &key);
+        struct rule_key key = {
+            .endpoint = epkey,
+            .index = i,
+        };
+
+        struct rule_value *r =
+            bpf_map_lookup_elem(&rules, &key);
         if (!r)
             continue;
 
+        /*
+         * Perform exactly one match evaluation per rule.
+         * Tier-specific decisions below reuse this result.
+         */
+        int matched = rule_matches(r, ctx);
+
         if (r->tier == TIER_ADMIN) {
-            if (admin_finished || !rule_matches(r, ctx))
+            if (admin_finished || !matched)
                 continue;
+
             if (r->action == ACTION_ALLOW)
                 return 1;
+
             if (r->action == ACTION_DENY)
                 return 0;
+
             if (r->action == ACTION_PASS)
                 admin_finished = 1;
+
             continue;
         }
 
         if (r->tier == TIER_STANDARD) {
             if (ctx->direction == DIR_INGRESS &&
                 (ep->flags & EP_INGRESS_ISOLATED) &&
-                rule_matches(r, ctx) && r->action == ACTION_ALLOW)
+                matched &&
+                r->action == ACTION_ALLOW) {
                 standard_allow = 1;
+            }
+
             continue;
         }
 
-        if (r->tier == TIER_BASELINE && !baseline_finished &&
-            rule_matches(r, ctx)) {
+        if (r->tier == TIER_BASELINE &&
+            !baseline_finished &&
+            matched) {
+
             if (r->action == ACTION_ALLOW)
                 baseline_decision = 1;
             else if (r->action == ACTION_DENY)
                 baseline_decision = 0;
+
             baseline_finished = 1;
         }
     }
 
-    /* Standard NetworkPolicy isolation is an independent deny boundary and
-     * cannot be overridden by a Baseline policy. */
+    /*
+     * Standard NetworkPolicy isolation is an independent deny
+     * boundary and cannot be overridden by Baseline policy.
+     */
     if (ctx->direction == DIR_INGRESS &&
-        (ep->flags & EP_INGRESS_ISOLATED))
+        (ep->flags & EP_INGRESS_ISOLATED)) {
         return standard_allow ? 1 : 0;
+    }
 
     return baseline_decision;
 }

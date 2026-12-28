@@ -626,11 +626,11 @@ func (m *Manager) load() error {
 		if prog == nil {
 			return fmt.Errorf("CO-RE object missing program %s", name)
 		}
+
 		slog.Info("eBPF program spec",
 			"name", name,
 			"type", prog.Type,
 			"instructions", len(prog.Instructions),
-			"license", spec.License,
 		)
 	}
 	for _, name := range []string{"endpoints", "rules", "rule_counts", "active_generation"} {
