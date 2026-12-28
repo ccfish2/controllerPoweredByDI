@@ -29,3 +29,14 @@ for fixture in basic-l3.yaml basic-l7-http.yaml; do
 done
 
 echo "CNP API admission checks passed. Traffic enforcement must be verified separately with the standard/L7 traffic suites."
+
+
+# [APPLY] basic-l3.yaml
+# ciliumnetworkpolicy.cilium.io/cnp-basic-l3 created
+# [PASS] basic-l3.yaml: CiliumNetworkPolicy API accepted the fixture.
+# ciliumnetworkpolicy.cilium.io "cnp-basic-l3" deleted from np-test-db namespace
+# [APPLY] basic-l7-http.yaml
+# ciliumnetworkpolicy.cilium.io/cnp-basic-l7-http created
+# [PASS] basic-l7-http.yaml: CiliumNetworkPolicy API accepted the fixture.
+# ciliumnetworkpolicy.cilium.io "cnp-basic-l7-http" deleted from np-test-db namespace
+# CNP API admission checks passed. Traffic enforcement must be verified separately with the standard/L7 traffic suites.
