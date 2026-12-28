@@ -75,6 +75,40 @@ struct {
     __type(value, __u32);
 } active_generation SEC(".maps");
 
+/* Per-CPU diagnostic counters. Each CPU updates its own value, avoiding
+ * cross-CPU increment races while keeping the packet path lightweight. */
+enum debug_counter_index {
+    DBG_HANDLE_ENTERED = 0,
+    DBG_IPV4_PARSED,
+    DBG_ENDPOINT_FOUND,
+    DBG_ENDPOINT_MISSED,
+    DBG_INGRESS_ISOLATED,
+    DBG_DEFAULT_DENY,
+    DBG_TC_ACT_SHOT,
+    DBG_COUNTER_MAX,
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(pinning, LIBBPF_PIN_BY_NAME);
+    __uint(max_entries, DBG_COUNTER_MAX);
+    __type(key, __u32);
+    __type(value, __u64);
+} debug_counters SEC(".maps");
+
+static __always_inline void debug_count(__u32 index)
+{
+    __u64 *value = bpf_map_lookup_elem(&debug_counters, &index);
+    if (value)
+        (*value)++;
+}
+
+static __always_inline int debug_drop(void)
+{
+    debug_count(DBG_TC_ACT_SHOT);
+    return TC_ACT_SHOT;
+}
+
 static __attribute__((always_inline)) int prefix_match(
     const __u8 *addr,
     const __u8 *prefix,
@@ -197,8 +231,14 @@ static __attribute__((noinline)) int evaluate(struct eval_context *ctx)
 
     struct endpoint_value *ep =
         bpf_map_lookup_elem(&endpoints, &epkey);
-    if (!ep)
+    if (!ep) {
+        debug_count(DBG_ENDPOINT_MISSED);
         return -1;
+    }
+    debug_count(DBG_ENDPOINT_FOUND);
+    if (ctx->direction == DIR_INGRESS &&
+        (ep->flags & EP_INGRESS_ISOLATED))
+        debug_count(DBG_INGRESS_ISOLATED);
 
     /* No fragment cache is maintained; fail closed for selected endpoints. */
     if (ctx->fragmented)
@@ -282,7 +322,11 @@ static __attribute__((noinline)) int evaluate(struct eval_context *ctx)
      */
     if (ctx->direction == DIR_INGRESS &&
         (ep->flags & EP_INGRESS_ISOLATED)) {
-        return standard_allow ? 1 : 0;
+        if (!standard_allow) {
+            debug_count(DBG_DEFAULT_DENY);
+            return 0;
+        }
+        return 1;
     }
 
     return baseline_decision;
@@ -307,10 +351,11 @@ static __always_inline int parse_l4(void *data, void *data_end, __u8 proto,
 
 static __attribute__((noinline)) int handle(struct __sk_buff *skb, __u32 direction)
 {
+    debug_count(DBG_HANDLE_ENTERED);
     void *data = (void *)(long)skb->data;
     void *end = (void *)(long)skb->data_end;
     struct ethhdr *eth = data;
-    if ((void *)(eth + 1) > end) return TC_ACT_SHOT;
+    if ((void *)(eth + 1) > end) return debug_drop();
     __u16 type = __builtin_bswap16(eth->h_proto);
     struct eval_context ctx = {};
     ctx.direction = direction;
@@ -318,9 +363,10 @@ static __attribute__((noinline)) int handle(struct __sk_buff *skb, __u32 directi
 
     if (type == ETH_P_IP) {
         struct iphdr *ip = data + sizeof(*eth);
-        if ((void *)(ip + 1) > end || ip->ihl < 5) return TC_ACT_SHOT;
+        if ((void *)(ip + 1) > end || ip->ihl < 5) return debug_drop();
         __u32 ihl = ip->ihl * 4;
-        if ((void *)ip + ihl > end) return TC_ACT_SHOT;
+        if ((void *)ip + ihl > end) return debug_drop();
+        debug_count(DBG_IPV4_PARSED);
         ctx.family = 4;
         __builtin_memcpy(ctx.endpoint.addr, direction == DIR_INGRESS ?
                          &ip->daddr : &ip->saddr, 4);
@@ -331,11 +377,11 @@ static __attribute__((noinline)) int handle(struct __sk_buff *skb, __u32 directi
             ctx.fragmented = 1;
             ctx.protocol = l4proto;
         } else if (parse_l4((void *)ip + ihl, end, l4proto, &ctx.protocol, &ctx.port) < 0) {
-            return TC_ACT_SHOT;
+            return debug_drop();
         }
     } else if (type == ETH_P_IPV6) {
         struct ipv6hdr *ip6 = data + sizeof(*eth);
-        if ((void *)(ip6 + 1) > end) return TC_ACT_SHOT;
+        if ((void *)(ip6 + 1) > end) return debug_drop();
         ctx.family = 6;
         __builtin_memcpy(ctx.endpoint.addr, direction == DIR_INGRESS ?
                          &ip6->daddr : &ip6->saddr, 16);
@@ -351,14 +397,14 @@ static __attribute__((noinline)) int handle(struct __sk_buff *skb, __u32 directi
             if (l4proto == IPPROTO_HOPOPTS || l4proto == IPPROTO_ROUTING ||
                 l4proto == IPPROTO_DSTOPTS) {
                 struct ipv6_opt_hdr *opt = l4;
-                if ((void *)(opt + 1) > end) return TC_ACT_SHOT;
+                if ((void *)(opt + 1) > end) return debug_drop();
                 __u32 len = ((__u32)opt->hdrlen + 1) * 8;
-                if (l4 + len > end) return TC_ACT_SHOT;
+                if (l4 + len > end) return debug_drop();
                 l4proto = opt->nexthdr;
                 l4 += len;
             } else if (l4proto == IPPROTO_FRAGMENT) {
                 struct dolphin_frag_hdr { __u8 nexthdr; __u8 reserved; __be16 frag_off; __be32 identification; } *frag = l4;
-                if ((void *)(frag + 1) > end) return TC_ACT_SHOT;
+                if ((void *)(frag + 1) > end) return debug_drop();
                 if ((__builtin_bswap16(frag->frag_off) & 0xfff8) != 0)
                     ctx.fragmented = 1;
                 l4proto = frag->nexthdr;
@@ -367,9 +413,9 @@ static __attribute__((noinline)) int handle(struct __sk_buff *skb, __u32 directi
                     break;
             } else if (l4proto == IPPROTO_AH) {
                 struct ip_auth_hdr *ah = l4;
-                if ((void *)(ah + 1) > end) return TC_ACT_SHOT;
+                if ((void *)(ah + 1) > end) return debug_drop();
                 __u32 len = ((__u32)ah->hdrlen + 2) * 4;
-                if (l4 + len > end) return TC_ACT_SHOT;
+                if (l4 + len > end) return debug_drop();
                 l4proto = ah->nexthdr;
                 l4 += len;
             } else {
@@ -384,14 +430,16 @@ static __attribute__((noinline)) int handle(struct __sk_buff *skb, __u32 directi
         } else if (ctx.fragmented) {
             ctx.protocol = l4proto;
         } else if (parse_l4(l4, end, l4proto, &ctx.protocol, &ctx.port) < 0) {
-            return TC_ACT_SHOT;
+            return debug_drop();
         }
     } else {
         return TC_ACT_OK;
     }
     ctx.endpoint.family = ctx.family;
     int verdict = evaluate(&ctx);
-    return verdict == 0 ? TC_ACT_SHOT : TC_ACT_OK;
+    if (verdict == 0)
+        return debug_drop();
+    return TC_ACT_OK;
 }
 
 /* Host-side veth ingress: packet originated in Pod => NetworkPolicy egress.

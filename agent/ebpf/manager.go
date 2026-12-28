@@ -771,7 +771,7 @@ func attachPair(link netlink.Link, ingress, egress *ebpf.Program) error {
 	return nil
 }
 func addOwnedFilter(link netlink.Link, parent uint32, program *ebpf.Program, name string) error {
-	attrs := netlink.FilterAttrs{LinkIndex: link.Attrs().Index, Parent: parent, Handle: netlink.MakeHandle(1, 0), Priority: filterPriority, Protocol: 0x0300}
+	attrs := netlink.FilterAttrs{LinkIndex: link.Attrs().Index, Parent: parent, Handle: netlink.MakeHandle(1, 0), Priority: filterPriority, Protocol: 0x0003}
 	filter := &netlink.BpfFilter{FilterAttrs: attrs, Fd: program.FD(), Name: name, DirectAction: true}
 	if err := netlink.FilterAdd(filter); err != nil {
 		existing, listErr := netlink.FilterList(link, parent)

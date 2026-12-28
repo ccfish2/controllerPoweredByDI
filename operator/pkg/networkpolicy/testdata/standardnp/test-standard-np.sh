@@ -502,3 +502,111 @@ main "$@"
 #   - IPv6 pod traffic (validate separately)
 
 # Controller/agent should reject unsupported policy forms explicitly.
+
+
+
+# vagrant@cp:~/controllerPoweredByDI$ kubectl -n default exec dolphin-node-agent-wnh4s -c node-agent -- /bin/sh -c printenv
+# ENVOY_ADMIN_ADDRESS=http://127.0.0.1:9901
+# CONTROLLER_ADDRESS=dolphin-operator.dolphin:50051
+# NFT_BINARY=nft
+# KUBERNETES_SERVICE_PORT=443
+# KUBERNETES_PORT=tcp://10.96.0.1:443
+# HOSTNAME=dp
+# EBPF_PIN_PATH=/sys/fs/bpf/dolphin
+# SHLVL=1
+# HOME=/root
+# NODE_AGENT_BACKEND=ebpf
+# NODE_NAME=dp
+# NFTABLES_DRY_RUN=false
+# KUBERNETES_PORT_443_TCP_ADDR=10.96.0.1
+# PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# KUBERNETES_PORT_443_TCP_PORT=443
+# KUBERNETES_PORT_443_TCP_PROTO=tcp
+# KUBERNETES_SERVICE_PORT_HTTPS=443
+# KUBERNETES_PORT_443_TCP=tcp://10.96.0.1:443
+# KUBERNETES_SERVICE_HOST=10.96.0.1
+# PWD=/
+# vagrant@cp:~/controllerPoweredByDI$ ./operator/pkg/networkpolicy/testdata/standardnp/test-standard-np.sh 
+
+# [22:13:01] Creating namespaces and workloads
+# namespace/np-test-db unchanged
+# namespace/np-test-front unchanged
+# namespace/np-test-outsider unchanged
+# namespace/np-test-front not labeled
+# namespace/np-test-outsider not labeled
+# deployment.apps/postgres unchanged
+# service/postgres unchanged
+# deployment.apps/db-http-probe unchanged
+# service/db-http unchanged
+# deployment.apps/nginx unchanged
+# service/nginx unchanged
+# pod/np-client unchanged
+# pod/np-client-approved unchanged
+# pod/np-client-unapproved unchanged
+# deployment "postgres" successfully rolled out
+# deployment "db-http-probe" successfully rolled out
+# deployment "nginx" successfully rolled out
+# pod/np-client condition met
+# pod/np-client-approved condition met
+# pod/np-client-unapproved condition met
+
+# [22:13:02] Workload placement
+# NAME                            READY   STATUS    RESTARTS   AGE    IP            NODE   NOMINATED NODE   READINESS GATES
+# db-http-probe-7fdf65748-dmrqh   1/1     Running   0          4h5m   10.244.1.40   dp     <none>           <none>
+# np-client                       1/1     Running   0          114m   10.244.1.47   dp     <none>           <none>
+# postgres-5846dd755d-zsrlb       1/1     Running   0          4h5m   10.244.1.41   dp     <none>           <none>
+# NAME                     READY   STATUS    RESTARTS   AGE    IP            NODE   NOMINATED NODE   READINESS GATES
+# nginx-7f4cbdb748-hwvrg   1/1     Running   0          4h5m   10.244.1.43   dp     <none>           <none>
+# np-client                1/1     Running   0          4h5m   10.244.1.42   dp     <none>           <none>
+# NAME                   READY   STATUS    RESTARTS   AGE    IP            NODE   NOMINATED NODE   READINESS GATES
+# np-client-approved     1/1     Running   0          4h5m   10.244.1.45   dp     <none>           <none>
+# np-client-unapproved   1/1     Running   0          4h5m   10.244.1.44   dp     <none>           <none>
+
+# [22:13:02] Test 1: baseline connectivity before ingress isolation
+#   PASS: frontend namespace can reach PostgreSQL before policy (expected=allow, actual=allow)
+#   PASS: outsider namespace can reach PostgreSQL before policy (expected=allow, actual=allow)
+
+# [22:13:02] Test 2: default-deny ingress selects PostgreSQL only
+# networkpolicy.networking.k8s.io/db-default-deny-ingress created
+#   PASS: frontend blocked by default-deny ingress (expected=deny, actual=deny)
+#   PASS: outsider blocked by default-deny ingress (expected=deny, actual=deny)
+
+# [22:13:14] Test 3: namespaceSelector + TCP/5432 allow
+# networkpolicy.networking.k8s.io/allow-frontend-namespace-to-db created
+#   PASS: frontend namespace allowed to PostgreSQL TCP/5432 (expected=allow, actual=allow)
+#   PASS: outsider remains blocked (expected=deny, actual=deny)
+
+# [22:13:21] Test 4: additive policy with combined namespaceSelector + podSelector
+# networkpolicy.networking.k8s.io/allow-approved-outsider-pod-to-db created
+#   PASS: frontend remains allowed by first policy (expected=allow, actual=allow)
+#   PASS: approved outsider pod allowed by second policy (expected=allow, actual=allow)
+#   PASS: unapproved outsider pod remains blocked (expected=deny, actual=deny)
+
+# [22:13:28] Test 5: deleting the additive policy removes only its allowance
+# networkpolicy.networking.k8s.io "allow-approved-outsider-pod-to-db" deleted from np-test-db namespace
+#   PASS: frontend allowance remains after second policy deletion (expected=allow, actual=allow)
+#   PASS: approved outsider is blocked after second policy deletion (expected=deny, actual=deny)
+
+# [22:13:35] Test 6: deleting the remaining allow policy restores default deny
+# networkpolicy.networking.k8s.io "allow-frontend-namespace-to-db" deleted from np-test-db namespace
+#   PASS: frontend blocked after allow policy deletion (expected=deny, actual=deny)
+#   PASS: outsider remains blocked (expected=deny, actual=deny)
+
+# [22:13:47] Test 7: deleting all policies removes ingress isolation
+# networkpolicy.networking.k8s.io "db-default-deny-ingress" deleted from np-test-db namespace
+#   PASS: frontend can reach PostgreSQL after policy deletion (expected=allow, actual=allow)
+#   PASS: outsider can reach PostgreSQL after policy deletion (expected=allow, actual=allow)
+
+# ============================================================
+# NetworkPolicy integration results: PASS=15 FAIL=0
+# ============================================================
+# All supported ingress NetworkPolicy tests passed.
+
+# Not covered as passing tests (expected unsupported by current implementation):
+#   - egress policy enforcement
+#   - ipBlock / except
+#   - named ports
+#   - SCTP
+#   - IPv6 pod traffic (validate separately)
+
+# Controller/agent should reject unsupported policy forms explicitly.
